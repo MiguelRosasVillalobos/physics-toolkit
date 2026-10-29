@@ -2,6 +2,7 @@
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
+
 [project]
 name = "phystools"
 version = "0.1.0"
@@ -16,13 +17,21 @@ dependencies = [
     "matplotlib",
 ]
 
+
 [project.optional-dependencies]
 dev = [
     "pytest",
 ]
 
+[project.scripts]
+fitlab = "phystools.gui.fit_app:main"
+plotlab = "phystools.gui.plot_app:main"
+digitlab = "phystools.gui.digit_app:main"
+
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
