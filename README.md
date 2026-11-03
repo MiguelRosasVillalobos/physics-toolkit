@@ -206,10 +206,11 @@ package on Arch Linux). No Python PDF dependency is required.
 
 ## Verification
 
-Run `.venv/bin/python -m unittest discover -s tests -v`. Core numerical, font and
+Run `.venv/bin/python -m unittest discover -s tests -v` (no additional test
+dependency is required). Core numerical, font and
 PDF checks run without a display; graphical interaction tests require a Tk display
 and explicitly skip if it is unavailable. The graphical tests cover fit sessions,
 interval selection, independent panels, legacy projects, point editing, CSV
 variants, PDF project persistence, legend dragging and exports.
 
-See [workflow screenshots and validation notes](docs/ui/WORKFLOWS.md).
+See [workflow and verification notes](docs/ui/WORKFLOWS.md).

@@ -1,4 +1,4 @@
-# Nuevos flujos científicos
+# Flujos científicos
 
 ## FitLab
 
@@ -12,9 +12,6 @@ El intervalo trabaja en las unidades de X después del escalado. Se puede escrib
 cada extremo o seleccionar arrastrando en la figura; los puntos excluidos siguen
 visibles. Cambiar el intervalo deja inválido el ajuste anterior y respeta la
 preferencia de reajuste automático.
-
-[Intervalo y resultados](captures/fitlab-range.png) ·
-[Ventana compacta](captures/fitlab-range-compact.png)
 
 ## PlotLab
 
@@ -34,9 +31,6 @@ escala Y logarítmica.
 
 Los proyectos nuevos usan versión 2 y siguen abriendo los proyectos de versión 1.
 
-[Dos paneles independientes](captures/plotlab-panels.png) ·
-[Vista compacta](captures/plotlab-panels-compact.png)
-
 ## DigitLab
 
 La tabla muestra la serie activa en coordenadas calibradas o píxeles. Seleccionar
@@ -53,11 +47,6 @@ Los PDF se abren mediante Poppler con elección de página y resolución. El pro
 de renderizado no bloquea la interfaz y el proyecto guarda su imagen, página y
 resolución. No se necesita el PDF original al restaurar el proyecto.
 
-[Tabla sincronizada y PDF importado](captures/digitlab-table-pdf.png) ·
-[Exportación de series](captures/digitlab-export-series.png) ·
-[Selección de página](captures/digitlab-pdf-dialog.png) ·
-[Tabla en ventana compacta](captures/digitlab-table-compact.png)
-
 ## ReferenceLab
 
 Primera versión de bibliografías locales con SQLite. Añade artículos por DOI o
@@ -72,16 +61,6 @@ se fija al iniciar la consulta. Los DOI conocidos se resuelven localmente,
 incluidos los DOI alternativos del registro INSPIRE. No se reutilizan los ID de
 bibliografías eliminadas, para impedir que una consulta pendiente acabe en una
 bibliografía creada después. Los fallos de copia o creación se revierten completos.
-
-Se importaron realmente `10.1103/PhysRevLett.19.1264` y
-`10.1016/0029-5582(61)90469-2`, verificando título, ID INSPIRE y año. Se comprobó
-su unión con una selección compartida: dos artículos únicos. Las capturas se
-revisaron a 1280×800 y 1024×680, con acceso a los controles inferiores y
-desplazamiento horizontal de la tabla. Los datos de verificación usaron una base
-temporal y no se añadieron a la biblioteca personal.
-
-[Bibliografías y metadatos](captures/referencelab.png) ·
-[Ventana compacta](captures/referencelab-compact.png)
 
 ### Mapa de referencias y citas
 
@@ -106,17 +85,6 @@ enlaces y páginas por bibliografía, disponibles al reabrir sin red; el filtro 
 los ajustes manuales del lienzo pertenecen a la vista de la sesión. La migración
 SQLite a versión 2 conserva artículos y membresías de las bibliotecas existentes.
 Las búsquedas dispersas no borran resúmenes ni otros metadatos ya guardados.
-
-La comprobación real partió de *A Model of Leptons* (INSPIRE 51188): se cargaron
-16 referencias indexadas y la primera página de 25 artículos citantes, resultando
-42 nodos y 41 enlaces dirigidos. El contador de citas de INSPIRE era 15 600 en
-esta consulta; la interfaz mantiene la siguiente página disponible. Un filtro
-hasta 1970 dejó 17 nodos y 16 enlaces. Se usó una base temporal, sin añadir datos
-a la biblioteca personal. Se revisaron capturas a 1280×800 y 1024×680.
-
-[Mapa completo cargado](captures/referencelab-map.png) ·
-[Mapa compacto](captures/referencelab-map-compact.png) ·
-[Filtro hasta 1970](captures/referencelab-map-filtered.png)
 
 ### Temas y comparación de grupos
 
@@ -153,20 +121,6 @@ Se muestran también registros sin tema y el estado de las páginas de referenci
 y citas consultadas. No se transforma una ausencia de enlaces en una brecha
 demostrada: el corpus puede estar parcialmente expandido o mal cubierto/etiquetado.
 
-Se verificaron palabras reales en los 42 artículos del ejemplo de INSPIRE y una
-actualización de ficha por ID, conservando una etiqueta personal. Las capturas
-usan etiquetas personales de demostración (Teoría electrodébil/Ruptura de simetría)
-en siete artículos, no clasificación automática ni afirmaciones atribuidas a INSPIRE.
-La comparación produjo un artículo compartido y cinco citas desde el grupo
-exclusivo de teoría electrodébil al de ruptura de simetría. Se mantuvieron visibles
-los 35 artículos sin etiqueta personal y la expansión incompleta de citas.
-
-[Organización temática](captures/referencelab-topics.png) ·
-[Temas en ventana compacta](captures/referencelab-topics-compact.png) ·
-[Mapa por temas](captures/referencelab-topic-map.png) ·
-[Mapa temático compacto](captures/referencelab-topic-map-compact.png) ·
-[Comparación y evidencia](captures/referencelab-topic-comparison.png)
-
 ### Carga en lote y OpenAlex
 
 Se detectó una caché temática incompleta: había registros sin `keywords` aunque
@@ -200,50 +154,20 @@ conserva las etiquetas de OpenAlex. El trabajador de red entrega resultados por
 cola; solo el hilo principal escribe SQLite o modifica Tk. El destino se fija al
 iniciar el lote y puede cambiarse de bibliografía sin mezclar datos.
 
-Se verificaron consultas públicas por DOI sin clave, la reparación sobre una copia
-de tres fichas existentes y las vistas con términos reales como *finite energy
-sum rules*. Se inspeccionó el botón de carga y las nuevas fuentes a 1280×800 y
-1024×680 en una biblioteca de demostración temporal. La reparación de la biblioteca
-existente usa previamente una copia consistente mediante SQLite backup y comprueba
-que bibliografías, membresías, grafos, paginación y etiquetas personales no cambian.
+## Verificación
 
-[Palabras de OpenAlex](captures/referencelab-openalex.png) ·
-[Vista compacta](captures/referencelab-openalex-compact.png) ·
-[Agrupación por tema principal](captures/referencelab-openalex-map.png)
-
-## Validación
-
-Las 52 pruebas automatizadas pasaron con pantalla gráfica (14 de las otras
-aplicaciones y 38 de ReferenceLab). Las pruebas de ReferenceLab cubren consulta y errores de API,
-identidad de registros y DOI alternativos, unión, selección, copia, eliminación,
-reapertura SQLite, atomicidad y resultados de red al cambiar de bibliografía.
-También cubren dirección de enlaces, paginación y su límite, registros sin DOI,
-filtros inclusivos y años desconocidos, distribución de años densos, migración,
-selección y arrastre mediante eventos del lienzo, zoom, apertura de enlaces,
-incorporación de descubrimientos y cierre con una consulta pendiente.
-Las pruebas temáticas verifican procedencia de palabras, normalización Unicode,
-edición en lote y su reversión ante errores, conservación entre bibliografías y
-metadatos, migración de versión 2, unión/intersección de temas, nodos sin etiqueta,
-comparación de grupos exclusivos, distribución temática y sus filtros de año,
-adopción explícita de palabras externas y creación de bibliografías temáticas.
-Las pruebas de OpenAlex verifican coincidencia exacta por DOI, rechazo de otra
-identidad, respuestas malformadas, límites de API, DOI ausente y alternativas,
-separación entre palabras y tema principal, conservación de caché y etiquetas,
-reutilización de respuestas, cancelación de lotes y destinos fijados al iniciarlos.
-Se probaron las
-interfaces reales de Tk/Matplotlib con datos sintéticos y rutas de archivo
-controladas. Se verificaron el ajuste y la selección por eventos del
-ratón, restauración sin CSV original, precisión de datos y resultados no finitos,
-configuración por panel y reapertura de versiones 1 y 2, exportaciones PNG/SVG/PDF,
-selección y edición de puntos, deshacer/rehacer, CSV de todas las series y PDF de
-varias páginas a distintas resoluciones. Los proyectos de PDF se reabrieron tras
-borrar el archivo original. Las capturas se revisaron en ventanas normales y
-compactas (1024×680).
+Las pruebas se ejecutan con `unittest`, incluido en Python:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-Las pruebas gráficas necesitan una pantalla Tk; una omisión por falta de pantalla
-no se considera validación visual. Se incluye una comprobación de que las etiquetas
-de los paneles quedan dentro de la figura compacta manteniendo sus tamaños en puntos.
+Cubren sesiones y formatos de proyecto, ajuste e intervalos, configuración de
+paneles, edición y exportación de puntos, importación PDF, bibliografías, grafos,
+temas y caché de metadatos. Las consultas de API usan respuestas simuladas.
+Las pruebas PDF requieren las herramientas locales de Poppler.
+
+Las pruebas gráficas necesitan una pantalla Tk; se omiten explícitamente cuando
+no está disponible. Una omisión no se considera validación de la interfaz.
+Las pruebas de regresión se conservan para detectar la reaparición de errores
+corregidos.
