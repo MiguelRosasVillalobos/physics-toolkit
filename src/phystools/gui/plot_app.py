@@ -48,11 +48,14 @@ from phystools.plotting import (
     style_names,
 )
 from phystools.plotting.styles import STYLE_PRESETS, save_custom_style
+from phystools.plotting.panels import panel_config, validate_shared_axes
 from phystools.plotting.transforms import prepare_series_data
 from phystools.gui.theme import (
     PALETTE,
     configure_theme,
 )
+
+from phystools.gui.widgets import (build_header, build_workspace, add_control_tab, style_toolbar)
 
 # ============================================================
 # Internal record
@@ -371,82 +374,6 @@ class ColumnSelectionDialog(tk.Toplevel):
         self.destroy()
 
 
-class RoundedFunctionButton(tk.Canvas):
-    """Small keyboard-accessible pill button for the function palette."""
-
-    def __init__(self, parent, text, command, color, hover_color):
-        super().__init__(
-            parent,
-            width=76,
-            height=32,
-            background=PALETTE["surface"],
-            borderwidth=0,
-            highlightthickness=0,
-            takefocus=True,
-            cursor="hand2",
-        )
-        self.label = text
-        self.command = command
-        self.color = color
-        self.hover_color = hover_color
-        self.hovered = False
-        self.pressed = False
-        self.focused = False
-        self.bind("<Configure>", lambda _event: self._paint())
-        self.bind("<Enter>", self._on_enter)
-        self.bind("<Leave>", self._on_leave)
-        self.bind("<ButtonPress-1>", self._on_press)
-        self.bind("<ButtonRelease-1>", self._on_release)
-        self.bind("<FocusIn>", lambda _event: self._set_focus(True))
-        self.bind("<FocusOut>", lambda _event: self._set_focus(False))
-        self.bind("<Return>", self._on_key)
-        self.bind("<space>", self._on_key)
-        self.after_idle(self._paint)
-
-    def _paint(self):
-        self.delete("all")
-        width = max(self.winfo_width(), 36)
-        height = max(self.winfo_height(), 24)
-        inset = 1
-        fill = self.hover_color if self.hovered or self.pressed else self.color
-        if self.pressed:
-            fill = PALETTE["accent_pressed"]
-        self.create_oval(inset, inset, height - inset, height - inset, fill=fill, outline="")
-        self.create_oval(width - height + inset, inset, width - inset, height - inset, fill=fill, outline="")
-        self.create_rectangle(height / 2, inset, width - height / 2, height - inset, fill=fill, outline="")
-        if self.focused:
-            self.create_oval(inset, inset, height - inset, height - inset, outline="#ffd166", width=1)
-            self.create_oval(width - height + inset, inset, width - inset, height - inset, outline="#ffd166", width=1)
-        self.create_text(width / 2, height / 2, text=self.label, fill="#ffffff", font=("TkDefaultFont", 9, "bold"))
-
-    def _on_enter(self, _event):
-        self.hovered = True
-        self._paint()
-
-    def _on_leave(self, _event):
-        self.hovered = False
-        self.pressed = False
-        self._paint()
-
-    def _on_press(self, _event):
-        self.pressed = True
-        self.focus_set()
-        self._paint()
-
-    def _on_release(self, event):
-        was_pressed = self.pressed
-        self.pressed = False
-        self._paint()
-        if was_pressed and 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height():
-            self.command()
-
-    def _on_key(self, _event):
-        self.command()
-        return "break"
-
-    def _set_focus(self, focused):
-        self.focused = focused
-        self._paint()
 
 
 class FunctionDialog(tk.Toplevel):
@@ -507,22 +434,22 @@ class FunctionDialog(tk.Toplevel):
         palette = ttk.LabelFrame(body, text="Function palette", padding=8, style="Card.TLabelframe")
         palette.grid(row=0, column=1, sticky="nsew")
         palette.columnconfigure(0, weight=1)
-        for section_index, (section, items, button_style) in enumerate((
-            ("Trigonometric", (("sin", "sin()"), ("cos", "cos()"), ("tan", "tan()")), ("#1769aa", "#12588f")),
-            ("Hyperbolic", (("sinh", "sinh()"), ("cosh", "cosh()"), ("tanh", "tanh()")), ("#147d72", "#0f655c")),
-            ("Exponential / log", (("exp", "exp()"), ("ln", "log()"), ("log₁₀", "log10()"), ("√", "sqrt()"), ("|x|", "abs()")), ("#6654a3", "#514184")),
-            ("Powers / constants", (("x²", "**2"), ("xⁿ", "**()"), ("π", "pi"), ("( )", "()")), ("#38566c", "#294254")),
+        for section_index, (section, items) in enumerate((
+            ("Trigonometric", (("sin", "sin()"), ("cos", "cos()"), ("tan", "tan()"))),
+            ("Hyperbolic", (("sinh", "sinh()"), ("cosh", "cosh()"), ("tanh", "tanh()"))),
+            ("Exponential / log", (("exp", "exp()"), ("ln", "log()"), ("log₁₀", "log10()"), ("√", "sqrt()"), ("|x|", "abs()"))),
+            ("Powers / constants", (("x²", "**2"), ("xⁿ", "**()"), ("π", "pi"), ("( )", "()"))),
         )):
             group = ttk.LabelFrame(palette, text=section, padding=5, style="Card.TLabelframe")
             group.grid(row=section_index, column=0, sticky="ew", pady=(0, 6))
             for index, (caption, token) in enumerate(items):
-                button = RoundedFunctionButton(
+                button = ttk.Button(
                     group,
                     text=caption,
                     command=lambda value=token: self._insert_expression(value),
-                    color=button_style[0],
-                    hover_color=button_style[1],
+                    width=6,
                 )
+                button.bind("<Return>", lambda _event, value=token: self._insert_expression(value) or "break")
                 button.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
             group.columnconfigure(0, weight=1)
             group.columnconfigure(1, weight=1)
@@ -1016,78 +943,6 @@ class BandDialog(tk.Toplevel):
 # Scrollable frame
 # ============================================================
 
-class ScrollableFrame(
-    ttk.Frame
-):
-
-    def __init__(
-        self,
-        parent,
-    ):
-        super().__init__(
-            parent,
-            style="App.TFrame",
-        )
-        self.canvas = tk.Canvas(
-            self,
-            highlightthickness=0,
-            background=PALETTE["background"],
-        )
-        self.scrollbar = ttk.Scrollbar(
-            self,
-            orient="vertical",
-            command=self.canvas.yview,
-        )
-        self.inner = ttk.Frame(
-            self.canvas,
-            style="App.TFrame",
-        )
-        self.window_id = (
-            self.canvas.create_window(
-                (0, 0),
-                window=self.inner,
-                anchor="nw",
-            )
-        )
-        self.inner.bind(
-            "<Configure>",
-            self._update_scrollregion,
-        )
-        self.canvas.bind(
-            "<Configure>",
-            self._resize_inner,
-        )
-        self.canvas.configure(
-            yscrollcommand=self.scrollbar.set,
-        )
-        self.canvas.pack(
-            side=tk.LEFT,
-            fill=tk.BOTH,
-            expand=True,
-        )
-        self.scrollbar.pack(
-            side=tk.RIGHT,
-            fill=tk.Y,
-        )
-
-    def _update_scrollregion(
-        self,
-        event=None,
-    ):
-        self.canvas.configure(
-            scrollregion=self.canvas.bbox(
-                "all"
-            )
-        )
-
-    def _resize_inner(
-        self,
-        event,
-    ):
-        self.canvas.itemconfigure(
-            self.window_id,
-            width=event.width,
-        )
 
 # ============================================================
 # PlotLab
@@ -1110,8 +965,8 @@ class PlotLabApp:
             "1450x900"
         )
         self.root.minsize(
-            1150,
-            720,
+            1024,
+            680,
         )
 
         # ----------------------------------------------------
@@ -1122,6 +977,8 @@ class PlotLabApp:
         self.selected_index = None
         self._loading_series = False
         self.redraw_job = None
+        self._pending_series_change = False
+        self._exporting = False
         self.ax = None
         self.axes = []
         self._hover_artists = {}
@@ -1135,6 +992,10 @@ class PlotLabApp:
         self._annotation_artist_map = {}
         self._dragging_annotation = None
         self.uncertainty_bands = []
+        self._panel_configs = {}
+        self._editing_panel = None
+        self._loaded_plot_controls = None
+        self.panel_target = tk.StringVar(root, "Figure defaults")
 
         # ----------------------------------------------------
         # UI
@@ -1142,6 +1003,8 @@ class PlotLabApp:
 
         self._configure_additional_styles()
         self._create_variables()
+        self._figure_config = asdict(self._get_plot_config())
+        self._loaded_plot_controls = dict(self._figure_config)
         self._build_ui()
         self._connect_traces()
 
@@ -1187,17 +1050,9 @@ class PlotLabApp:
         style.configure(
             "PlotLab.Treeview",
             rowheight=28,
-            background="#ffffff",
-            fieldbackground="#ffffff",
+            background=PALETTE["surface"],
+            fieldbackground=PALETTE["surface"],
             foreground=PALETTE["text"],
-        )
-        style.configure(
-            "PlotLab.Treeview.Heading",
-            font=(
-                "DejaVu Sans",
-                9,
-                "bold",
-            ),
         )
 
     # ========================================================
@@ -1477,26 +1332,9 @@ class PlotLabApp:
     # Main UI
     # ========================================================
 
-    def _build_ui(
-        self
-    ):
-        self.root.columnconfigure(
-            0,
-            weight=0,
-        )
-        self.root.columnconfigure(
-            1,
-            weight=1,
-        )
-        self.root.rowconfigure(
-            0,
-            weight=0,
-        )
-        self.root.rowconfigure(
-            1,
-            weight=1,
-        )
+    def _build_ui(self):
         self._build_header()
+        self.workspace, self.sidebar, self.plot_frame = build_workspace(self.root, sidebar_width=460)
         self._build_sidebar()
         self._build_plot_area()
 
@@ -1504,228 +1342,106 @@ class PlotLabApp:
     # Header
     # ========================================================
 
-    def _build_header(
-        self
-    ):
-        header = ttk.Frame(
-            self.root,
-            style="Header.TFrame",
-            padding=(
-                26,
-                16,
-            ),
-        )
-        header.grid(
-            row=0,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-        )
-        ttk.Frame(
-            header,
-            style="HeaderAccent.TFrame",
-            height=4,
-        ).grid(
-            row=2,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-            pady=(10, 0),
-        )
-        header.columnconfigure(
-            0,
-            weight=1,
-        )
-        brand = ttk.Frame(
-            header,
-            style="Header.TFrame",
-        )
-        brand.grid(
-            row=0,
-            column=0,
-            sticky="w",
-        )
-        ttk.Label(
-            brand,
-            text="PlotLab",
-            style=(
-                "HeaderTitle.TLabel"
-            ),
-        ).grid(
-            row=0,
-            column=0,
-            sticky="w",
-        )
-        ttk.Label(
-            brand,
-            text=(
-                "Scientific plotting  •  "
-                "data + functions  •  "
-                "reproducible figures"
-            ),
-            style=(
-                "HeaderSubtitle.TLabel"
-            ),
-        ).grid(
-            row=1,
-            column=0,
-            sticky="w",
-        )
-        ttk.Label(
-            header,
-            text="PLOT STUDIO   /   PHYSTOOLS 0.1",
-            style="HeaderPill.TLabel",
-        ).grid(
-            row=0,
-            column=1,
-            rowspan=2,
-            sticky="e",
-        )
+    def _build_header(self):
+        build_header(self.root, "PlotLab", "PHYSICS TOOLKIT   /   Scientific figure editor",
+                     (("Open project…", self.load_project), ("Export figure…", self.export_current_figure)))
 
     # ========================================================
     # Sidebar
     # ========================================================
 
-    def _build_sidebar(
-        self
-    ):
-        sidebar = ttk.Frame(
-            self.root,
-            style="Sidebar.TFrame",
-            width=440,
-            padding=(
-                10,
-                10,
-                6,
-                10,
-            ),
-        )
-        sidebar.grid(
-            row=1,
-            column=0,
-            sticky="nsew",
-        )
-        sidebar.grid_propagate(
-            False
-        )
-        sidebar.rowconfigure(
-            0,
-            weight=1,
-        )
-        sidebar.columnconfigure(
-            0,
-            weight=1,
-        )
-        self.notebook = (
-            ttk.Notebook(
-                sidebar
-            )
-        )
-        self.notebook.grid(
-            row=0,
-            column=0,
-            sticky="nsew",
-        )
-
-        # ----------------------------------------------------
-        # Series tab
-        # ----------------------------------------------------
-
-        series_tab = ttk.Frame(
-            self.notebook,
-            style="Sidebar.TFrame",
-        )
-        self.notebook.add(
-            series_tab,
-            text="Series",
-        )
-        series_tab.rowconfigure(
-            0,
-            weight=1,
-        )
-        series_tab.columnconfigure(
-            0,
-            weight=1,
-        )
-        series_scroll = (
-            ScrollableFrame(
-                series_tab
-            )
-        )
-        series_scroll.grid(
-            row=0,
-            column=0,
-            sticky="nsew",
-        )
-        series_scroll.inner.columnconfigure(
-            0,
-            weight=1,
-        )
-        self._build_series_list(
-            series_scroll.inner
-        )
-        self._build_series_data_controls(
-            series_scroll.inner
-        )
-        self._build_series_transform_controls(
-            series_scroll.inner
-        )
-        self._build_series_appearance_controls(
-            series_scroll.inner
-        )
-
-        # ----------------------------------------------------
-        # Plot tab
-        # ----------------------------------------------------
-
-        plot_tab = ttk.Frame(
-            self.notebook,
-            style="Sidebar.TFrame",
-        )
-        self.notebook.add(
-            plot_tab,
-            text="Axes & style",
-        )
-        plot_tab.rowconfigure(
-            0,
-            weight=1,
-        )
-        plot_tab.columnconfigure(
-            0,
-            weight=1,
-        )
-        plot_scroll = ScrollableFrame(
-            plot_tab
-        )
-        plot_scroll.grid(
-            row=0,
-            column=0,
-            sticky="nsew",
-        )
-        plot_scroll.inner.columnconfigure(
-            0,
-            weight=1,
-        )
-        self._build_label_controls(
-            plot_scroll.inner
-        )
-        self._build_axis_controls(
-            plot_scroll.inner
-        )
-        self._build_style_controls(
-            plot_scroll.inner
-        )
-        self._build_export_controls(
-            plot_scroll.inner
-        )
-        self._build_annotation_controls(plot_scroll.inner)
-        self._build_zoom_controls(plot_scroll.inner)
-        self._build_subplot_controls(plot_scroll.inner)
-        self._build_uncertainty_controls(plot_scroll.inner)
+    def _build_sidebar(self):
+        self.sidebar.rowconfigure(0, weight=1)
+        self.sidebar.columnconfigure(0, weight=1)
+        self.notebook = ttk.Notebook(self.sidebar)
+        self.notebook.grid(row=0, column=0, sticky="nsew")
+        series = add_control_tab(self.notebook, "Series")
+        figure = add_control_tab(self.notebook, "Figure")
+        tools = add_control_tab(self.notebook, "Tools")
+        export = add_control_tab(self.notebook, "Export")
+        self._build_series_list(series)
+        self._build_series_data_controls(series)
+        self._build_series_transform_controls(series)
+        self._build_series_appearance_controls(series)
+        figure_settings = self._build_panel_controls(figure)
+        self._build_label_controls(figure_settings)
+        self._build_axis_controls(figure_settings)
+        self._build_style_controls(figure_settings)
+        self._build_annotation_controls(tools)
+        self._build_zoom_controls(tools)
+        self._build_subplot_controls(tools)
+        self._build_uncertainty_controls(tools)
+        self._build_export_controls(export)
 
     # ========================================================
     # Series list
     # ========================================================
+
+    def _build_panel_controls(self, parent):
+        box = ttk.LabelFrame(parent, text="Settings target", padding=10, style="Card.TLabelframe")
+        box.grid(row=0, column=0, sticky="ew", padx=8, pady=8)
+        box.columnconfigure(0, weight=1)
+        self.panel_target_combo = ttk.Combobox(box, textvariable=self.panel_target, values=("Figure defaults", "Panel 1"), state="readonly")
+        self.panel_target_combo.grid(row=0, column=0, sticky="ew")
+        self.panel_target_combo.bind("<<ComboboxSelected>>", self._switch_panel_target)
+        ttk.Button(box, text="Reset this panel to figure defaults", command=self.reset_panel_settings).grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(box, text="Choose a panel to edit its axes, title and legend independently. Figure defaults apply to panels without custom settings.",
+                  style="Muted.TLabel", wraplength=330).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        settings = ttk.Frame(parent, style="Sidebar.TFrame")
+        settings.grid(row=1, column=0, sticky="ew")
+        settings.columnconfigure(0, weight=1)
+        return settings
+
+    def _get_figure_config(self):
+        current = asdict(self._get_plot_config())
+        if self._editing_panel is None:
+            self._figure_config = current
+        elif any(value != self._loaded_plot_controls.get(key) for key, value in current.items() if key != "figsize"):
+            self._panel_configs[self._editing_panel] = current
+        # Physical figure dimensions belong to the whole export, regardless of target.
+        self._figure_config["figsize"] = current["figsize"]
+        return PlotConfig(**self._figure_config)
+
+    def _panel_config(self, index, defaults=None):
+        return panel_config(index, defaults or PlotConfig(**self._figure_config), self._panel_configs)
+
+    def _switch_panel_target(self, _event=None):
+        previous = self._editing_panel
+        try:
+            defaults = self._get_figure_config()
+            label = self.panel_target.get()
+            target = None if label == "Figure defaults" else int(label.split()[-1]) - 1
+            self._set_panel_target(target, defaults=defaults)
+        except (ValueError, KeyError) as exc:
+            self.panel_target.set("Figure defaults" if previous is None else f"Panel {previous+1}")
+            self.plot_info.configure(text=f"Finish or correct the current settings first: {exc}", style="Status.Warning.TLabel")
+
+    def _set_panel_target(self, target, defaults=None):
+        defaults = defaults or self._get_figure_config()
+        config = defaults if target is None else self._panel_config(target, defaults)
+        self._editing_panel = target
+        self.panel_target.set("Figure defaults" if target is None else f"Panel {target+1}")
+        loading = self._loading_series
+        self._loading_series = True
+        try:
+            self._restore_plot_controls(asdict(config), int(self.export_dpi_var.get()))
+            self._loaded_plot_controls = asdict(self._get_plot_config())
+        finally:
+            self._loading_series = loading
+        self.schedule_redraw()
+
+    def reset_panel_settings(self):
+        if self._editing_panel is None:
+            self.plot_info.configure(text="Choose a specific panel to reset.", style="Status.Warning.TLabel")
+            return
+        defaults = self._get_figure_config()
+        self._panel_configs.pop(self._editing_panel, None)
+        self._set_panel_target(self._editing_panel, defaults=defaults)
+
+    def _refresh_panel_targets(self, count):
+        self.panel_target_combo.configure(values=("Figure defaults", *(f"Panel {i+1}" for i in range(count))))
+        if self._editing_panel is not None and self._editing_panel >= count:
+            self._set_panel_target(None)
 
     def _build_series_list(
         self,
@@ -1759,8 +1475,9 @@ class PlotLabApp:
             style="Surface.TFrame",
         )
         buttons.grid(
-            row=0,
+            row=1,
             column=0,
+            columnspan=2,
             sticky="ew",
             pady=(
                 0,
@@ -1790,23 +1507,23 @@ class PlotLabApp:
         ).grid(row=0, column=1, sticky="ew", padx=(3, 0))
         ttk.Button(
             buttons,
-            text="+ Calculated series",
+            text="Calculate…",
             command=self.add_calculated_series,
-            style="Accent.TButton",
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+            style="Secondary.TButton",
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 3), pady=(5, 0))
         self.combine_functions_button = ttk.Button(
             buttons,
             text="Combine functions…",
             command=self.combine_functions,
-            style="Accent.TButton",
+            style="Secondary.TButton",
             state="disabled",
         )
-        self.combine_functions_button.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        self.combine_functions_button.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(5, 0))
         ttk.Button(
             buttons,
-            text="Load FitLab function…",
+            text="Load FitLab…",
             command=self.load_fitlab_function,
-        ).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        ).grid(row=1, column=1, sticky="ew", padx=(3, 0), pady=(5, 0))
         ttk.Button(
             buttons,
             text="Remove",
@@ -1815,7 +1532,7 @@ class PlotLabApp:
             ),
             style="Secondary.TButton",
         ).grid(
-            row=1,
+            row=3,
             column=0,
             sticky="ew",
             padx=(
@@ -1825,13 +1542,13 @@ class PlotLabApp:
             pady=(4, 0),
         )
         order_buttons = ttk.Frame(buttons)
-        order_buttons.grid(row=1, column=1, sticky="ew", padx=(3, 0), pady=(4, 0))
+        order_buttons.grid(row=3, column=1, sticky="ew", padx=(3, 0), pady=(4, 0))
         order_buttons.columnconfigure(0, weight=1)
         order_buttons.columnconfigure(1, weight=1)
-        ttk.Button(order_buttons, text="Move up", command=lambda: self.move_selected_series(-1)).grid(
+        ttk.Button(order_buttons, text="↑ Up", command=lambda: self.move_selected_series(-1)).grid(
             row=0, column=0, sticky="ew", padx=(0, 2),
         )
-        ttk.Button(order_buttons, text="Move down", command=lambda: self.move_selected_series(1)).grid(
+        ttk.Button(order_buttons, text="↓ Down", command=lambda: self.move_selected_series(1)).grid(
             row=0, column=1, sticky="ew", padx=(2, 0),
         )
 
@@ -1843,7 +1560,7 @@ class PlotLabApp:
             box,
             columns=("type", "visible", "panel"),
             show="tree headings",
-            height=7,
+            height=4,
             style="PlotLab.Treeview",
         )
         self.series_tree.heading(
@@ -1861,26 +1578,33 @@ class PlotLabApp:
         self.series_tree.heading("panel", text="Panel")
         self.series_tree.column(
             "#0",
-            width=220,
+            width=160,
+            minwidth=90,
             stretch=True,
         )
         self.series_tree.column(
             "type",
-            width=90,
+            width=75,
+            minwidth=55,
             anchor="center",
         )
         self.series_tree.column(
             "visible",
-            width=60,
+            width=55,
+            minwidth=50,
             anchor="center",
         )
-        self.series_tree.column("panel", width=55, anchor="center", stretch=False)
+        self.series_tree.column("panel", width=45, minwidth=40, anchor="center", stretch=False)
         self.series_tree.grid(
-            row=1,
+            row=0,
             column=0,
             columnspan=2,
             sticky="ew",
+            pady=(0, 10),
         )
+        series_scrollbar = ttk.Scrollbar(box, orient="vertical", command=self.series_tree.yview)
+        series_scrollbar.grid(row=0, column=2, sticky="ns", pady=(0, 10))
+        self.series_tree.configure(yscrollcommand=series_scrollbar.set)
         self.series_tree.bind(
             "<<TreeviewSelect>>",
             self._on_tree_selection,
@@ -3346,24 +3070,9 @@ class PlotLabApp:
     # Plot area
     # ========================================================
 
-    def _build_plot_area(
-        self
-    ):
-        frame = ttk.Frame(
-            self.root,
-            style="App.TFrame",
-            padding=(
-                10,
-                10,
-                12,
-                10,
-            ),
-        )
-        frame.grid(
-            row=1,
-            column=1,
-            sticky="nsew",
-        )
+    def _build_plot_area(self):
+        frame = self.plot_frame
+        frame.configure(padding=(8, 0, 0, 0))
         frame.rowconfigure(
             1,
             weight=1,
@@ -3412,11 +3121,8 @@ class PlotLabApp:
             text="No datasets loaded",
             style="Muted.TLabel",
         )
-        self.plot_info.grid(
-            row=0,
-            column=1,
-            sticky="e",
-        )
+        self.plot_info.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        header.bind("<Configure>", lambda e: self.plot_info.configure(wraplength=max(180, e.width // 2)))
         # ----------------------------------------------------
         # Figure
         # ----------------------------------------------------
@@ -3454,12 +3160,25 @@ class PlotLabApp:
         widget.configure(
             highlightthickness=0
         )
+        self.empty_state = ttk.Frame(frame, style="Surface.TFrame")
+        self.empty_state.grid(row=1, column=0, sticky="nsew")
+        self.empty_state.rowconfigure((0, 2), weight=1)
+        self.empty_state.columnconfigure(0, weight=1)
+        welcome = ttk.Frame(self.empty_state, style="Surface.TFrame", padding=20)
+        welcome.grid(row=1, column=0)
+        ttk.Label(welcome, text="Build your next figure", style="EmptyTitle.TLabel").pack()
+        ttk.Label(welcome, text="Import data or add a mathematical function to begin.",
+                  style="Muted.TLabel", wraplength=360, justify="center").pack(pady=(12, 20))
+        actions = ttk.Frame(welcome, style="Surface.TFrame")
+        actions.pack()
+        ttk.Button(actions, text="Add CSV…", command=self.load_files, style="Primary.TButton").pack(side="left", padx=4)
+        ttk.Button(actions, text="Add function…", command=self.add_function).pack(side="left", padx=4)
         # Matplotlib's Tk canvas normally handles Configure itself. Keep an
         # explicit idle draw here as well so a maximized window refreshes
         # cleanly after the canvas geometry settles.
         widget.bind(
             "<Configure>",
-            lambda _event: self.canvas.draw_idle(),
+            lambda _event: self.schedule_redraw(),
             add="+",
         )
 
@@ -3489,6 +3208,7 @@ class PlotLabApp:
             toolbar_frame,
         )
         toolbar.update()
+        style_toolbar(toolbar)
 
     # ========================================================
     # Loading datasets
@@ -3937,6 +3657,8 @@ class PlotLabApp:
                 break
         if not event.dblclick:
             return
+        if len(self.axes) > 1 and ax in self.axes:
+            self._set_panel_target(self.axes.index(ax))
         for artist, item in self._annotation_artist_map.items():
             if artist.contains(event)[0]:
                 value = simpledialog.askstring("Edit annotation", "Text:", initialvalue=item["text"], parent=self.root)
@@ -4006,9 +3728,22 @@ class PlotLabApp:
         if legend is None or getattr(legend, "_draggable", None) is None:
             return
         try:
-            anchor = legend.get_bbox_to_anchor().transformed(ax.transAxes.inverted())
-            self.legend_anchor_x_var.set(f"{anchor.x0:g}")
-            self.legend_anchor_y_var.set(f"{anchor.y0:g}")
+            # Persist the displayed lower-left corner in axes coordinates. The
+            # draggable "bbox" mode transforms canvas pixels twice in some
+            # Matplotlib versions, producing enormous anchors after release.
+            anchor = legend.get_window_extent().transformed(ax.transAxes.inverted())
+            if len(self.axes) > 1:
+                panel = self.axes.index(ax)
+                defaults = self._get_figure_config()
+                values = asdict(replace(self._panel_config(panel, defaults), legend_location="lower left", legend_anchor=(anchor.x0, anchor.y0)))
+                self._panel_configs[panel] = values
+                if self._editing_panel == panel:
+                    self._set_panel_target(panel, defaults=defaults)
+                self.schedule_redraw()
+            else:
+                self.legend_location_var.set("lower left")
+                self.legend_anchor_x_var.set(f"{anchor.x0:g}")
+                self.legend_anchor_y_var.set(f"{anchor.y0:g}")
         except Exception:
             return
 
@@ -4683,6 +4418,7 @@ class PlotLabApp:
     ):
         if self._loading_series:
             return
+        self._pending_series_change = self._pending_series_change or series_changed
 
         if self.redraw_job is not None:
             try:
@@ -4698,9 +4434,7 @@ class PlotLabApp:
                 250,
                 lambda:
                     self._redraw(
-                        series_changed=(
-                            series_changed
-                        )
+                        series_changed=self._pending_series_change
                     ),
             )
         )
@@ -4807,16 +4541,8 @@ class PlotLabApp:
 
     def _draw_annotations(self, ax=None):
         ax = ax or self.ax
-        interactive = ax is self.ax
-        if interactive:
-            try:
-                panel = self.axes.index(ax)
-            except ValueError:
-                panel = 0
-        else:
-            panel = 0
-        if interactive:
-            self._annotation_artist_map = {}
+        interactive = ax in self.axes
+        panel = self.axes.index(ax) if interactive else 0
         for item in self.annotations:
             if item.get("panel", 0) != panel:
                 continue
@@ -4883,6 +4609,7 @@ class PlotLabApp:
 
     def _pick_annotation(self, event):
         if event.artist in self._annotation_artist_map:
+            self.ax = event.artist.axes
             self._dragging_annotation = (event.artist, self._annotation_artist_map[event.artist])
 
     def _move_annotation(self, event):
@@ -4898,20 +4625,14 @@ class PlotLabApp:
 
     def _draw_insets(self, config, series, ax=None):
         ax = ax or self.ax
-        if ax is self.ax:
-            try:
-                panel = self.axes.index(ax)
-            except ValueError:
-                panel = 0
-        else:
-            panel = 0
+        panel = self.axes.index(ax) if ax in self.axes else 0
         inset_config = replace(config, legend="none")
         for region in self.inset_regions:
             if region.get("panel", 0) != panel:
                 continue
             inset = inset_axes(ax, width="36%", height="36%", loc="upper right", borderpad=1.0)
             zoom_config = replace(inset_config, xlim=tuple(region["xlim"]), ylim=tuple(region["ylim"]))
-            if ax is self.ax:
+            if ax in self.axes:
                 panel_records = [record for record in self.records if record.subplot_index == panel]
                 self._draw_uncertainty_bands(inset, panel_records)
             draw_plot(inset, series, zoom_config, clear=False)
@@ -4921,11 +4642,25 @@ class PlotLabApp:
     # Redraw
     # ========================================================
 
+    def _scale_preview(self, config):
+        """Fit a physical-size figure into its canvas without changing point sizes."""
+        widget = self.canvas.get_tk_widget()
+        width, height = widget.winfo_width(), widget.winfo_height()
+        if width < 10 or height < 10:
+            return
+        dpi = min(100., width / config.figsize[0], height / config.figsize[1])
+        self.figure.set_dpi(dpi)
+        # Keep the rendered buffer at the actual Tk canvas size. Only preview
+        # pixels per point change; exported physical dimensions remain separate.
+        self.figure.set_size_inches(width / dpi, height / dpi, forward=False)
+
     def _redraw(
         self,
         series_changed=False,
     ):
         self.redraw_job = None
+        series_changed = series_changed or self._pending_series_change
+        self._pending_series_change = False
         self._last_plot_error = None
         try:
             if (
@@ -4935,9 +4670,9 @@ class PlotLabApp:
             ):
                 self._apply_selected_series_controls()
 
-            config = (
-                self._get_plot_config()
-            )
+            config = self._get_figure_config()
+            if not self._exporting:
+                self._scale_preview(config)
             series = [
                 record.series
                 for record
@@ -4948,14 +4683,6 @@ class PlotLabApp:
             # Recreate axes under the selected rc style
             # ------------------------------------------------
 
-            # Disconnect Matplotlib's per-legend drag callbacks before
-            # removing the axes. Otherwise old draggable legends keep their
-            # canvas callbacks after repeated redraws and can stall input.
-            for previous_ax in self.axes:
-                previous_legend = previous_ax.get_legend()
-                if previous_legend is not None:
-                    previous_legend.set_draggable(False)
-            self.figure.clear()
             rows, columns = self._subplot_layout()
             panel_count = rows * columns
             for index, record in enumerate(self.records):
@@ -4973,13 +4700,19 @@ class PlotLabApp:
                 [record for record in self.records if record.subplot_index == panel]
                 for panel in range(panel_count)
             ]
-            axes_grid = self.figure.subplots(
-                rows,
-                columns,
-                sharex=self.share_x_var.get(),
-                sharey=self.share_y_var.get(),
-                squeeze=False,
-            )
+            self._refresh_panel_targets(panel_count)
+            configs = [self._panel_config(i, config) for i in range(panel_count)]
+            validate_shared_axes([cfg for cfg, group in zip(configs, panel_series) if group], self.share_x_var.get(), self.share_y_var.get())
+            # Disconnect Matplotlib's per-legend drag callbacks before
+            # removing the axes. Otherwise old draggable legends keep their
+            # canvas callbacks after repeated redraws and can stall input.
+            for previous_ax in self.axes:
+                previous_legend = previous_ax.get_legend()
+                if previous_legend is not None:
+                    previous_legend.set_draggable(False)
+            self.figure.clear()
+            with plt.rc_context(get_style(config.style)):
+                axes_grid = self.figure.subplots(rows, columns, sharex=self.share_x_var.get(), sharey=self.share_y_var.get(), squeeze=False)
             self.axes = list(axes_grid.flat)
             active_panel = 0
             if self.selected_index is not None and 0 <= self.selected_index < len(self.records):
@@ -4988,6 +4721,7 @@ class PlotLabApp:
                 active_panel = next((i for i, group in enumerate(panel_series) if group), 0)
             self.ax = self.axes[active_panel]
             self._hover_artists = {}
+            self._annotation_artist_map = {}
             style = get_style(
                 config.style
             )
@@ -4999,7 +4733,11 @@ class PlotLabApp:
                         ax.set_visible(False)
                         continue
                     self._draw_uncertainty_bands(ax, panel_records[panel])
-                    draw_plot(ax=ax, series=group, config=config, clear=False)
+                    panel_settings = configs[panel]
+                    with plt.rc_context(get_style(panel_settings.style)):
+                        draw_plot(ax=ax, series=group, config=panel_settings, clear=False)
+                        self._draw_annotations(ax)
+                        self._draw_insets(panel_settings, group, ax=ax)
                     hover_label = ax.annotate(
                         "", xy=(0, 0), xytext=(12, 12), textcoords="offset points",
                         bbox={"boxstyle": "round,pad=0.4", "fc": "#10263d", "ec": "#00a89d", "alpha": 0.96},
@@ -5013,15 +4751,8 @@ class PlotLabApp:
                     self._hover_artists[ax] = (hover_marker, hover_label)
                     legend_artist = ax.get_legend()
                     if legend_artist is not None:
-                        legend_artist.set_draggable(True, update="bbox")
-                active_series = panel_series[active_panel]
-                if active_series:
-                    self._draw_annotations(self.ax)
-                    self._draw_insets(config, active_series, ax=self.ax)
-                if (
-                    config.legend
-                    == "outside"
-                ):
+                        legend_artist.set_draggable(True, update="loc")
+                if any(cfg.legend == "outside" for cfg in configs):
                     self.figure.tight_layout(
                         rect=(
                             0,
@@ -5052,20 +4783,20 @@ class PlotLabApp:
                 for item in visible
             )
             if not series:
+                self.empty_state.grid()
                 info = (
                     "No datasets loaded"
                 )
 
             else:
+                self.empty_state.grid_remove()
                 info = (
                     f"{len(visible)} visible / "
                     f"{len(series)} series"
                     f"   •   {points} points"
                 )
 
-            self.plot_info.configure(
-                text=info
-            )
+            self.plot_info.configure(text=info, style="Muted.TLabel")
             self._refresh_bands_tree()
 
         except ValueError as exc:
@@ -5076,7 +4807,7 @@ class PlotLabApp:
             self.plot_info.configure(
                 text=(
                     f"Pending: {exc}"
-                )
+                ), style="Status.Warning.TLabel"
             )
 
         except Exception as exc:
@@ -5084,7 +4815,7 @@ class PlotLabApp:
             self.plot_info.configure(
                 text=(
                     f"Plot error: {exc}"
-                )
+                ), style="Status.Error.TLabel"
             )
 
     # ========================================================
@@ -5160,8 +4891,10 @@ class PlotLabApp:
             raise ValueError("PNG resolution must be between 72 and 1,200 dpi.")
         return {
             "format": "phystools-plotlab",
-            "version": 1,
-            "plot": asdict(self._get_plot_config()),
+            "version": 2,
+            "plot": asdict(self._get_figure_config()),
+            "panels": {str(index): values for index, values in self._panel_configs.items()},
+            "editing_panel": self._editing_panel,
             "subplot_layout": {
                 "rows": int(self.subplot_rows_var.get()),
                 "columns": int(self.subplot_columns_var.get()),
@@ -5289,11 +5022,21 @@ class PlotLabApp:
         try:
             with open(filename, encoding="utf-8") as stream:
                 payload = json.load(stream)
-            if payload.get("format") != "phystools-plotlab" or payload.get("version") != 1:
+            if payload.get("format") != "phystools-plotlab" or payload.get("version") not in (1, 2):
                 raise ValueError("This file is not a supported PlotLab project.")
             config = payload["plot"]
             PlotConfig(**config)
             get_style(config["style"])
+            panel_settings = {}
+            for key, values in payload.get("panels", {}).items():
+                index = int(key)
+                if not 0 <= index < 16:
+                    raise ValueError("A saved panel index is outside the supported grid.")
+                panel_settings[index] = asdict(PlotConfig(**values))
+                get_style(values["style"])
+            editing_panel = payload.get("editing_panel")
+            if editing_panel is not None and (not isinstance(editing_panel, int) or not 0 <= editing_panel < 16):
+                raise ValueError("Invalid saved settings target.")
             subplot_layout = payload.get("subplot_layout", {})
             layout_rows = int(subplot_layout.get("rows", 1))
             layout_columns = int(subplot_layout.get("columns", 1))
@@ -5363,7 +5106,12 @@ class PlotLabApp:
             self.share_x_var.set(bool(subplot_layout.get("share_x", False)))
             self.share_y_var.set(bool(subplot_layout.get("share_y", False)))
             self.selected_index = None
+            self._figure_config = dict(config)
+            self._panel_configs = panel_settings
+            self._editing_panel = None
+            self.panel_target.set("Figure defaults")
             self._restore_plot_controls(config, dpi)
+            self._loaded_plot_controls = asdict(self._get_plot_config())
             self._refresh_tree()
             if selected is not None:
                 self._select_tree_index(selected)
@@ -5376,7 +5124,9 @@ class PlotLabApp:
                 self.edit_calculation_button.configure(state="disabled")
                 self.add_columns_button.configure(state="disabled")
             self._loading_series = False
-            self._get_plot_config()
+            if editing_panel is not None and editing_panel < layout_rows * layout_columns:
+                self._set_panel_target(editing_panel, defaults=PlotConfig(**config))
+            self._get_figure_config()
             self._redraw()
             if self._last_plot_error is not None:
                 raise ValueError(str(self._last_plot_error))
@@ -5442,15 +5192,23 @@ class PlotLabApp:
             if not 72 <= dpi <= 1200:
                 raise ValueError("PNG resolution must be between 72 and 1,200 dpi.")
             preview_size = self.figure.get_size_inches().copy()
-            export_size = self._get_plot_config().figsize
+            preview_dpi = self.figure.dpi
+            export_size = self._get_figure_config().figsize
             try:
                 # The interactive preview follows the resizable canvas;
                 # requested physical dimensions apply only to the file.
+                self._exporting = True
+                self.figure.set_dpi(100.)
                 self.figure.set_size_inches(*export_size, forward=False)
+                self._redraw()
+                if self._last_plot_error is not None:
+                    raise ValueError(str(self._last_plot_error))
                 export_figure(self.figure, filename, dpi=dpi)
             finally:
+                self._exporting = False
+                self.figure.set_dpi(preview_dpi)
                 self.figure.set_size_inches(*preview_size, forward=False)
-                self.canvas.draw_idle()
+                self._redraw()
             self.plot_info.configure(
                 text=(
                     "Exported: "
@@ -5487,7 +5245,7 @@ class PlotLabApp:
         try:
             if self.selected_index is not None:
                 self._apply_selected_series_controls()
-            config = self._get_plot_config()
+            config = self._get_figure_config()
             dpi = int(self.export_dpi_var.get())
             if not 72 <= dpi <= 1200:
                 raise ValueError("PNG resolution must be between 72 and 1,200 dpi.")

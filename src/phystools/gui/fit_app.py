@@ -13,6 +13,7 @@ from tkinter import (
 )
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.widgets import SpanSelector
 from matplotlib.backends.backend_tkagg import (
     FigureCanvasTkAgg,
     NavigationToolbar2Tk,
@@ -31,103 +32,20 @@ from phystools.fit import (
     export_mathematica,
     export_python,
 )
+from phystools.fit.session import encode_result, json_numbers, read_session, write_session
+
 from phystools.gui.theme import (
     PALETTE,
     available_mono_font,
     configure_theme,
 )
 
+from phystools.gui.widgets import (build_header, build_workspace, add_control_tab, style_toolbar)
+
 # ============================================================
 # Scrollable sidebar
 # ============================================================
 
-class ScrollableFrame(
-    ttk.Frame
-):
-    """
-    Scrollable vertical Tkinter frame.
-    """
-
-    def __init__(
-        self,
-        parent,
-        width=410,
-    ):
-        super().__init__(
-            parent,
-            style="Sidebar.TFrame",
-        )
-        self.canvas = tk.Canvas(
-            self,
-            width=width,
-            highlightthickness=0,
-            background=PALETTE[
-                "sidebar"
-            ],
-        )
-        self.scrollbar = (
-            ttk.Scrollbar(
-                self,
-                orient="vertical",
-                command=(
-                    self.canvas.yview
-                ),
-            )
-        )
-        self.inner = ttk.Frame(
-            self.canvas,
-            style="Sidebar.TFrame",
-        )
-        self.window_id = (
-            self.canvas.create_window(
-                (0, 0),
-                window=self.inner,
-                anchor="nw",
-            )
-        )
-        self.inner.bind(
-            "<Configure>",
-            self._update_scrollregion,
-        )
-        self.canvas.bind(
-            "<Configure>",
-            self._resize_inner,
-        )
-        self.canvas.configure(
-            yscrollcommand=(
-                self.scrollbar.set
-            )
-        )
-        self.canvas.pack(
-            side=tk.LEFT,
-            fill=tk.BOTH,
-            expand=True,
-        )
-        self.scrollbar.pack(
-            side=tk.RIGHT,
-            fill=tk.Y,
-        )
-
-    def _update_scrollregion(
-        self,
-        event=None,
-    ):
-        self.canvas.configure(
-            scrollregion=(
-                self.canvas.bbox(
-                    "all"
-                )
-            )
-        )
-
-    def _resize_inner(
-        self,
-        event,
-    ):
-        self.canvas.itemconfigure(
-            self.window_id,
-            width=event.width,
-        )
 
 # ============================================================
 # Main application
@@ -163,20 +81,9 @@ class CurveFitApp:
             "1380x860"
         )
         self.root.minsize(
-            1100,
+            1024,
             680,
         )
-
-        # Slightly improve scaling on high-DPI displays.
-        try:
-            self.root.tk.call(
-                "tk",
-                "scaling",
-                1.1,
-            )
-
-        except Exception:
-            pass
 
         # ----------------------------------------------------
         # Application state
@@ -194,6 +101,13 @@ class CurveFitApp:
         self._fit_cancel_event = None
         self._fit_result_queue = Queue()
         self._closing = False
+        self._restoring_session = False
+        self._fit_generation = 0
+        self._range_selector = None
+        self._setting_range = False
+        self.fit_min = tk.StringVar()
+        self.fit_max = tk.StringVar()
+        self.session_path = None
         self._setting_expression = (
             False
         )
@@ -228,201 +142,235 @@ class CurveFitApp:
             DEFAULT_PRESET
         )
         self._load_selected_preset()
+        for variable in (self.fit_min, self.fit_max):
+            variable.trace_add("write", lambda *_: self._on_fit_range_changed())
+        self.root.bind("<Control-s>", lambda _e: self.save_session())
+        self.root.bind("<Control-Shift-O>", lambda _e: self.load_session())
 
     # ========================================================
     # UI
     # ========================================================
 
-    def _build_ui(
-        self
-    ):
-        self.root.columnconfigure(
-            0,
-            weight=0,
-        )
-        self.root.columnconfigure(
-            1,
-            weight=1,
-        )
-        self.root.rowconfigure(
-            0,
-            weight=0,
-        )
-        self.root.rowconfigure(
-            1,
-            weight=1,
-        )
+    def _build_ui(self):
+        build_header(self.root, "FitLab", "PHYSICS TOOLKIT   /   Curve fitting & symbolic models",
+                     (("Open session…", self.load_session), ("Save session…", self.save_session)))
+        self.workspace, sidebar, content = build_workspace(self.root, sidebar_width=460)
+        sidebar.columnconfigure(0, weight=1)
+        sidebar.rowconfigure(0, weight=1)
+        self.notebook = ttk.Notebook(sidebar)
+        self.notebook.grid(row=0, column=0, sticky="nsew")
+        data = add_control_tab(self.notebook, "Data")
+        model = add_control_tab(self.notebook, "Model")
+        export = add_control_tab(self.notebook, "Export")
+        self._build_data_box(data)
+        self._build_scaling_box(data)
+        self._build_labels_box(data)
+        self._build_range_controls(data)
+        self._build_model_box(model)
+        self._build_parameter_box(model)
+        self._build_export_box(export)
+        self._build_fit_box(sidebar)
 
-        # ====================================================
-        # Header
-        # ====================================================
-
-        header = ttk.Frame(
-            self.root,
-            style="Header.TFrame",
-            padding=(
-                26,
-                16,
-            ),
-        )
-        header.grid(
-            row=0,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-        )
-        ttk.Frame(
-            header,
-            style="HeaderAccent.TFrame",
-            height=4,
-        ).grid(
-            row=2,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-            pady=(10, 0),
-        )
-        header.columnconfigure(
-            0,
-            weight=1,
-        )
-        brand = ttk.Frame(
-            header,
-            style="Header.TFrame",
-        )
-        brand.grid(
-            row=0,
-            column=0,
-            sticky="w",
-        )
-        ttk.Label(
-            brand,
-            text="FitLab",
-            style=(
-                "HeaderTitle.TLabel"
-            ),
-        ).grid(
-            row=0,
-            column=0,
-            sticky="w",
-        )
-        ttk.Label(
-            brand,
-            text=(
-                "Curve fitting  •  "
-                "symbolic models  •  "
-                "reproducible analysis"
-            ),
-            style=(
-                "HeaderSubtitle.TLabel"
-            ),
-        ).grid(
-            row=1,
-            column=0,
-            sticky="w",
-            pady=(
-                1,
-                0,
-            ),
-        )
-        ttk.Label(
-            header,
-            text="CURVE FITTING   /   PHYSTOOLS 0.1",
-            style="HeaderPill.TLabel",
-        ).grid(
-            row=0,
-            column=1,
-            rowspan=2,
-            sticky="e",
-        )
-
-        # ====================================================
-        # Sidebar
-        # ====================================================
-
-        sidebar = ScrollableFrame(
-            self.root,
-            width=410,
-        )
-        sidebar.grid(
-            row=1,
-            column=0,
-            sticky="nsew",
-        )
-        controls = sidebar.inner
-        controls.columnconfigure(
-            0,
-            weight=1,
-        )
-
-        # ====================================================
-        # Plot area
-        # ====================================================
-
-        plot_frame = ttk.Frame(
-            self.root,
-            style="App.TFrame",
-            padding=(
-                14,
-                14,
-                14,
-                14,
-            ),
-        )
-        plot_frame.grid(
-            row=1,
-            column=1,
-            sticky="nsew",
-        )
-        plot_frame.rowconfigure(
-            1,
-            weight=1,
-        )
-        plot_frame.columnconfigure(
-            0,
-            weight=1,
-        )
-
-        # ====================================================
-        # Sidebar components
-        # ====================================================
-
-        self._build_data_box(
-            controls
-        )
-        self._build_scaling_box(
-            controls
-        )
-        self._build_labels_box(
-            controls
-        )
-        self._build_model_box(
-            controls
-        )
-        self._build_parameter_box(
-            controls
-        )
-        self._build_fit_box(
-            controls
-        )
-        self._build_export_box(
-            controls
-        )
-        self._build_results_box(
-            controls
-        )
-
-        # ====================================================
-        # Plot
-        # ====================================================
-
-        self._build_plot(
-            plot_frame
-        )
+        content.rowconfigure(0, weight=1)
+        content.columnconfigure(0, weight=1)
+        self.preview_panes = ttk.Panedwindow(content, orient="vertical")
+        self.preview_panes.grid(row=0, column=0, sticky="nsew", padx=(8, 0))
+        plot = ttk.Frame(self.preview_panes, style="Surface.TFrame")
+        plot.rowconfigure(1, weight=1)
+        plot.columnconfigure(0, weight=1)
+        results = ttk.Frame(self.preview_panes, style="Surface.TFrame")
+        results.rowconfigure(0, weight=1)
+        results.columnconfigure(0, weight=1)
+        self.preview_panes.add(plot, weight=4)
+        self.preview_panes.add(results, weight=1)
+        self._build_plot(plot)
+        self._build_results_box(results)
 
     # ========================================================
     # Data
     # ========================================================
+
+    def _build_range_controls(self, parent):
+        box = ttk.LabelFrame(parent, text="Fit interval · scaled X", padding=10, style="Card.TLabelframe")
+        box.grid(row=1, column=0, sticky="ew", padx=12, pady=5)
+        box.columnconfigure((0, 1), weight=1)
+        for col, (label, variable) in enumerate((("Minimum", self.fit_min), ("Maximum", self.fit_max))):
+            ttk.Label(box, text=label).grid(row=0, column=col, sticky="w")
+            ttk.Entry(box, textvariable=variable, width=12).grid(row=1, column=col, sticky="ew", padx=(0, 4) if col == 0 else (4, 0), pady=(4, 8))
+        ttk.Button(box, text="Select on plot…", command=self.select_fit_range).grid(row=2, column=0, sticky="ew", padx=(0, 4))
+        ttk.Button(box, text="Use all data", command=self.clear_fit_range).grid(row=2, column=1, sticky="ew", padx=(4, 0))
+        ttk.Label(box, text="Drag horizontally on the plot. Blank bounds are open; the original data is retained.",
+                  wraplength=340, style="Muted.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+    def _fit_bounds(self):
+        bounds = tuple(float(v.get()) if v.get().strip() else None for v in (self.fit_min, self.fit_max))
+        if any(value is not None and not np.isfinite(value) for value in bounds):
+            raise ValueError("Fit interval bounds must be finite numbers.")
+        if all(value is not None for value in bounds) and bounds[0] >= bounds[1]:
+            raise ValueError("Fit minimum must be smaller than maximum.")
+        return bounds
+
+    def _fit_mask(self, x):
+        lower, upper = self._fit_bounds()
+        return ((x >= lower) if lower is not None else np.ones(len(x), dtype=bool)) & ((x <= upper) if upper is not None else True)
+
+    def _get_fit_data(self):
+        x, y = self._get_scaled_data()
+        mask = self._fit_mask(x)
+        if mask.sum() < 2:
+            raise ValueError("The selected fit interval needs at least two valid points.")
+        return x[mask], y[mask]
+
+    def _on_fit_range_changed(self):
+        if self._restoring_session or self._setting_range:
+            return
+        self._cancel_pending_fit()
+        self.fit_result = None
+        self.x = self.y = None
+        self.result_text.delete("1.0", tk.END)
+        self.result_text.insert("1.0", "Fit interval changed. Run a fit to update the results.")
+        self._update_plot(None)
+        try:
+            self._fit_bounds()
+        except ValueError as exc:
+            self._set_status(str(exc), "error")
+            return
+        self._set_status("Fit interval updated")
+        self.schedule_fit()
+
+    def select_fit_range(self):
+        if self.data is None:
+            self._set_status("Open data before selecting a fit interval", "warning")
+            return
+        if self.toolbar.mode:
+            self.toolbar.pan() if "pan" in str(self.toolbar.mode).lower() else self.toolbar.zoom()
+        if self._range_selector is not None:
+            self._range_selector.disconnect_events()
+        self._range_selector = SpanSelector(self.ax, self._set_fit_range, "horizontal", button=1,
+                                             useblit=False, props={"facecolor": PALETTE["accent"], "alpha": .2})
+        self._set_status("Drag horizontally on the plot to choose the fit interval")
+
+    def _set_fit_range(self, lower, upper):
+        if not np.isfinite([lower, upper]).all() or lower >= upper:
+            return
+        self._setting_range = True
+        try:
+            self.fit_min.set(f"{lower:.12g}")
+            self.fit_max.set(f"{upper:.12g}")
+        finally:
+            self._setting_range = False
+        self._on_fit_range_changed()
+
+    def clear_fit_range(self):
+        self._setting_range = True
+        try:
+            self.fit_min.set("")
+            self.fit_max.set("")
+        finally:
+            self._setting_range = False
+        self._on_fit_range_changed()
+
+    def _cancel_pending_fit(self):
+        self._fit_generation += 1
+        if self.fit_job is not None:
+            self.root.after_cancel(self.fit_job)
+            self.fit_job = None
+        if self._fit_cancel_event is not None:
+            self._fit_cancel_event.set()
+        self._fit_thread = None
+        self.fit_progress.stop()
+        self.fit_progress.grid_remove()
+
+    def _session_payload(self):
+        expression = self.expression_text.get("1.0", tk.END).strip()
+        model = parse_model(expression)
+        parameters = self._collect_parameter_state()
+        if set(parameters) != set(model.parameter_names):
+            raise ValueError("Apply the edited model before saving a session.")
+        if not np.isfinite([float(self.x_scale.get()), float(self.y_scale.get())]).all():
+            raise ValueError("Scale factors must be finite numbers before saving.")
+        data = None if self.data is None else json_numbers({"columns": list(self.data.columns),
+                "rows": list(self.data.itertuples(index=False, name=None)), "dtypes": [str(dtype) for dtype in self.data.dtypes]})
+        return {"format": "phystools-fitlab", "version": 1,
+                "filename": str(self.filename) if self.filename else None, "data": data,
+                "controls": {"expression": expression, "preset": self.model_choice.get(), "parameters": parameters,
+                             "x_column": column_index_from_label(self.x_column.get()) if self.data is not None else 0,
+                             "y_column": column_index_from_label(self.y_column.get()) if self.data is not None else 1,
+                             "x_scale": self.x_scale.get(), "y_scale": self.y_scale.get(),
+                             "fit_range": self._fit_bounds(), "auto_fit": self.auto_fit.get(),
+                             "xlabel": self.x_label.get(), "ylabel": self.y_label.get(), "title": self.plot_title.get(),
+                             "export_function": self.export_function_name.get(), "export_variable": self.export_variable_name.get()},
+                "result": encode_result(self.fit_result, self.x, self.y)}
+
+    def save_session(self, filename=None):
+        if self._fit_thread is not None and self._fit_thread.is_alive():
+            self._set_status("Wait for the running fit before saving its results", "warning")
+            return
+        try:
+            payload = self._session_payload()
+            filename = filename or filedialog.asksaveasfilename(parent=self.root, title="Save FitLab session", defaultextension=".fitlab",
+                        initialfile=Path(self.session_path).name if self.session_path else "fitlab_session.fitlab",
+                        filetypes=[("FitLab session", "*.fitlab")])
+            if not filename:
+                return
+            write_session(filename, payload)
+            self.session_path = str(filename)
+            self._set_status("Session saved: " + Path(filename).name, "success")
+        except Exception as exc:
+            messagebox.showerror("Could not save session", str(exc), parent=self.root)
+
+    def load_session(self, filename=None):
+        filename = filename or filedialog.askopenfilename(parent=self.root, title="Open FitLab session", filetypes=[("FitLab session", "*.fitlab")])
+        if not filename:
+            return
+        try:
+            payload, data, result, x, y = read_session(filename)
+            controls = payload["controls"]
+        except Exception as exc:
+            messagebox.showerror("Could not open session", str(exc), parent=self.root)
+            return
+        self._cancel_pending_fit()
+        self._restoring_session = True
+        try:
+            self.data, self.filename = data, payload.get("filename")
+            labels = column_labels(data, include_index=True) if data is not None else ()
+            self.x_combo.configure(values=labels)
+            self.y_combo.configure(values=labels)
+            self.x_column.set(labels[int(controls["x_column"])] if labels else "")
+            self.y_column.set(labels[int(controls["y_column"])] if labels else "")
+            for variable, key in ((self.x_scale,"x_scale"),(self.y_scale,"y_scale"), (self.x_label,"xlabel"),
+                                  (self.y_label,"ylabel"),(self.plot_title,"title"), (self.export_function_name,"export_function"),
+                                  (self.export_variable_name,"export_variable")):
+                variable.set(controls[key])
+            for variable, bound in zip((self.fit_min, self.fit_max), controls["fit_range"]):
+                variable.set("" if bound is None else str(bound))
+            self.auto_fit.set(bool(controls["auto_fit"]))
+            self.model_choice.set(controls["preset"])
+            self.expression_text.delete("1.0", tk.END)
+            self.expression_text.insert("1.0", controls["expression"])
+            self.parsed_model = parse_model(controls["expression"])
+            self._build_parameter_table(controls["parameters"], {})
+            self.fit_result, self.x, self.y = result, x, y
+            self.file_label.configure(text=Path(self.filename).name if self.filename else "Embedded session data" if data is not None else "No data")
+            self.result_text.delete("1.0", tk.END)
+            if result is not None:
+                self._display_results(result)
+            else:
+                self.result_text.insert("1.0", "No completed fit saved. The model and data are ready.")
+            if data is not None:
+                self._update_plot(result)
+            else:
+                if self._range_selector is not None:
+                    self._range_selector.disconnect_events()
+                    self._range_selector = None
+                self.ax.clear()
+                self._style_axes()
+                self.plot_info.configure(text="No data loaded")
+                self.update_plot_labels()
+            self.session_path = str(filename)
+            self._set_status("Session restored: " + Path(filename).name, "success")
+        finally:
+            self._restoring_session = False
 
     def _build_data_box(
         self,
@@ -593,7 +541,7 @@ class CurveFitApp:
             style="Card.TLabelframe",
         )
         box.grid(
-            row=1,
+            row=2,
             column=0,
             sticky="ew",
             padx=12,
@@ -691,7 +639,7 @@ class CurveFitApp:
             style="Card.TLabelframe",
         )
         box.grid(
-            row=2,
+            row=3,
             column=0,
             sticky="ew",
             padx=12,
@@ -865,8 +813,11 @@ class CurveFitApp:
                 selectforeground=(
                     PALETTE["text"]
                 ),
-                relief="solid",
-                borderwidth=1,
+                relief="flat",
+                borderwidth=0,
+                highlightthickness=1,
+                highlightbackground=PALETTE["border"],
+                highlightcolor=PALETTE["accent"],
                 padx=8,
                 pady=7,
             )
@@ -940,70 +891,21 @@ class CurveFitApp:
     # Fit controls
     # ========================================================
 
-    def _build_fit_box(self,parent,):
-        box = ttk.LabelFrame(
-            parent,
-            text="Fit",
-            padding=10,
-            style="Card.TLabelframe",
-        )
-        box.grid(
-            row=5,
-            column=0,
-            sticky="ew",
-            padx=12,
-            pady=5,
-        )
-        box.columnconfigure(
-            0,
-            weight=1,
-        )
-        ttk.Button(
-            box,
-            text="Run fit",
-            command=self.fit_data,
-            style="Primary.TButton",
-        ).grid(
-            row=0,
-            column=0,
-            sticky="ew",
-        )
-        self.auto_fit = (
-            tk.BooleanVar(
-                value=True
-            )
-        )
-        ttk.Checkbutton(
-            box,
-            text=(
-                "Automatic refit "
-                "after changes"
-            ),
-            variable=self.auto_fit,
-        ).grid(
-            row=1,
-            column=0,
-            sticky="w",
-            pady=(
-                8,
-                0,
-            ),
-        )
-        ttk.Label(
-            box,
-            text=(
-                "Ctrl + Enter runs the fit"
-            ),
-            style="Muted.TLabel",
-        ).grid(
-            row=2,
-            column=0,
-            sticky="w",
-            pady=(
-                5,
-                0,
-            ),
-        )
+    def _build_fit_box(self, parent):
+        box = ttk.Frame(parent, style="Surface.TFrame", padding=12)
+        box.grid(row=1, column=0, sticky="ew", padx=(8, 13), pady=(10, 0))
+        box.columnconfigure(0, weight=1)
+        self.run_fit_button = ttk.Button(box, text="Run fit   ·   Ctrl+Enter", command=self.fit_data,
+                                         style="Primary.TButton", state="disabled")
+        self.run_fit_button.grid(row=0, column=0, sticky="ew")
+        self.auto_fit = tk.BooleanVar(value=True)
+        ttk.Checkbutton(box, text="Automatically refit after changes", variable=self.auto_fit).grid(
+            row=1, column=0, sticky="w", pady=(6, 0))
+        self.fit_status = ttk.Label(box, text="Open a data file to begin.", style="Status.TLabel", wraplength=380)
+        self.fit_status.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        self.fit_progress = ttk.Progressbar(box, mode="indeterminate")
+        self.fit_progress.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.fit_progress.grid_remove()
     # ========================================================
     # Export
     # ========================================================
@@ -1465,63 +1367,23 @@ class CurveFitApp:
     # Results
     # ========================================================
 
-    def _build_results_box(
-        self,
-        parent,
-    ):
-        box = ttk.LabelFrame(
-            parent,
-            text="Fit results",
-            padding=10,
-            style="Card.TLabelframe",
-        )
-        box.grid(
-            row=7,
-            column=0,
-            sticky="ew",
-            padx=12,
-            pady=(
-                5,
-                12,
-            ),
-        )
-        box.columnconfigure(
-            0,
-            weight=1,
-        )
-        self.result_text = tk.Text(
-            box,
-            width=42,
-            height=20,
-            font=(
-                available_mono_font(self.root),
-                9,
-            ),
-            background=(
-                PALETTE[
-                    "results_bg"
-                ]
-            ),
-            foreground=(
-                PALETTE[
-                    "results_fg"
-                ]
-            ),
-            insertbackground="#ffffff",
-            selectbackground=(
-                PALETTE["accent"]
-            ),
-            selectforeground="#ffffff",
-            relief="flat",
-            borderwidth=0,
-            padx=12,
-            pady=10,
-        )
-        self.result_text.grid(
-            row=0,
-            column=0,
-            sticky="ew",
-        )
+    def _build_results_box(self, parent):
+        box = ttk.LabelFrame(parent, text="Fit results", padding=12, style="Card.TLabelframe")
+        box.grid(row=0, column=0, sticky="nsew", pady=(6, 0))
+        box.columnconfigure(0, weight=1)
+        box.rowconfigure(0, weight=1)
+        self.result_text = tk.Text(box, width=30, height=11, wrap="word",
+                                  font=(available_mono_font(self.root), 10),
+                                  background=PALETTE["results_bg"], foreground=PALETTE["results_fg"],
+                                  insertbackground=PALETTE["text"], selectbackground=PALETTE["accent"],
+                                  selectforeground="#ffffff", relief="flat", borderwidth=0,
+                                  highlightthickness=1, highlightbackground=PALETTE["border"],
+                                  highlightcolor=PALETTE["accent"], padx=12, pady=10)
+        self.result_text.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(box, orient="vertical", command=self.result_text.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.result_text.configure(yscrollcommand=scrollbar.set)
+        self.result_text.insert("1.0", "Run a fit to inspect parameters, uncertainties and fit statistics here.")
 
     # ========================================================
     # Plot
@@ -1571,11 +1433,8 @@ class CurveFitApp:
             text="No data loaded",
             style="Muted.TLabel",
         )
-        self.plot_info.grid(
-            row=0,
-            column=1,
-            sticky="e",
-        )
+        self.plot_info.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        plot_header.bind("<Configure>", lambda e: self.plot_info.configure(wraplength=max(160, e.width // 2)))
 
         # ----------------------------------------------------
         # Figure
@@ -1627,9 +1486,8 @@ class CurveFitApp:
             column=0,
             sticky="nsew",
         )
-        canvas_widget.configure(
-            highlightthickness=0
-        )
+        canvas_widget.configure(highlightthickness=0)
+        canvas_widget.bind("<Configure>", self._layout_fit_preview, add="+")
 
         # ----------------------------------------------------
         # Toolbar
@@ -1657,35 +1515,16 @@ class CurveFitApp:
             )
         )
         toolbar.update()
-
-        # Try to visually integrate the Matplotlib toolbar.
-        try:
-            toolbar.configure(
-                background=(
-                    PALETTE["surface"]
-                )
-            )
-            for child in (
-                toolbar.winfo_children()
-            ):
-                try:
-                    child.configure(
-                        background=(
-                            PALETTE[
-                                "surface"
-                            ]
-                        )
-                    )
-
-                except Exception:
-                    pass
-
-        except Exception:
-            pass
+        self.toolbar = toolbar
+        style_toolbar(toolbar)
 
         self.figure.tight_layout(
             pad=2.0
         )
+        self.canvas.draw_idle()
+
+    def _layout_fit_preview(self, _event=None):
+        self.figure.tight_layout(pad=2.0)
         self.canvas.draw_idle()
 
     def _style_axes(
@@ -1775,6 +1614,17 @@ class CurveFitApp:
             "error":
                 "Status.Error.TLabel",
         }
+        busy = text == "Fitting…" or (self._fit_thread is not None and self._fit_thread.is_alive())
+        if hasattr(self, "fit_status"):
+            self.fit_status.configure(text=text, style=styles.get(kind, "Status.TLabel"))
+            self.run_fit_button.configure(text="Fitting…" if busy else "Run fit   ·   Ctrl+Enter",
+                                          state="disabled" if busy or self.data is None else "normal")
+            if busy:
+                self.fit_progress.grid()
+                self.fit_progress.start(12)
+            else:
+                self.fit_progress.stop()
+                self.fit_progress.grid_remove()
         self.model_status.configure(
             text=text,
             style=styles.get(
@@ -1833,7 +1683,11 @@ class CurveFitApp:
             )
             return
 
+        self._cancel_pending_fit()
+        self.fit_result = None
+        self.x = self.y = None
         self.data = data
+        self.run_fit_button.configure(state="normal")
         self.filename = filename
 
         # Display only the file name rather than the entire path.
@@ -1863,9 +1717,8 @@ class CurveFitApp:
                 f"{len(data)} rows loaded"
             )
         )
-        self.schedule_fit(
-            force=True
-        )
+        self._update_plot(None)
+        self.schedule_fit(force=True)
 
     def _get_scaled_data(
         self
@@ -1983,12 +1836,11 @@ class CurveFitApp:
             )
 
         except ValueError as exc:
-            self._set_status(
-                str(exc),
-                "error",
-            )
+            self.expression_text.configure(highlightbackground=PALETTE["danger"], highlightcolor=PALETTE["danger"])
+            self._set_status(str(exc), "error")
             return
 
+        self.expression_text.configure(highlightbackground=PALETTE["border"], highlightcolor=PALETTE["accent"])
         self.parsed_model = (
             parsed_model
         )
@@ -2050,13 +1902,9 @@ class CurveFitApp:
         ):
             widget.destroy()
 
-        headers = (
-            "parameter",
-            "initial/value",
-            "fixed",
-            "min",
-            "max",
-        )
+        for column in (1, 3, 4):
+            self.parameters_box.columnconfigure(column, weight=1)
+        headers = ("Param.", "Initial", "Fixed", "Min", "Max")
         for column, text in (
             enumerate(headers)
         ):
@@ -2191,12 +2039,13 @@ class CurveFitApp:
             ttk.Entry(
                 self.parameters_box,
                 textvariable=value_var,
-                width=11,
+                width=7,
             ).grid(
                 row=row_index,
                 column=1,
                 padx=3,
                 pady=3,
+                sticky="ew",
             )
 
             # -----------------------------------------------
@@ -2214,6 +2063,7 @@ class CurveFitApp:
                 column=2,
                 padx=3,
                 pady=3,
+                sticky="ew",
             )
 
             # -----------------------------------------------
@@ -2223,12 +2073,13 @@ class CurveFitApp:
             ttk.Entry(
                 self.parameters_box,
                 textvariable=lower_var,
-                width=9,
+                width=6,
             ).grid(
                 row=row_index,
                 column=3,
                 padx=3,
                 pady=3,
+                sticky="ew",
             )
 
             # -----------------------------------------------
@@ -2238,12 +2089,13 @@ class CurveFitApp:
             ttk.Entry(
                 self.parameters_box,
                 textvariable=upper_var,
-                width=9,
+                width=6,
             ).grid(
                 row=row_index,
                 column=4,
                 padx=3,
                 pady=3,
+                sticky="ew",
             )
 
             # -----------------------------------------------
@@ -2390,6 +2242,8 @@ class CurveFitApp:
         event=None,
         force=False,
     ):
+        if self._restoring_session:
+            return
         if (
             not force
             and not self.auto_fit.get()
@@ -2427,18 +2281,18 @@ class CurveFitApp:
         ):
             return
 
-        if self._fit_thread is not None and self._fit_thread.is_alive():
-            self._fit_cancel_event.set()
-
+        self._cancel_pending_fit()
         try:
-            x, y = (
-                self._get_scaled_data()
-            )
+            x, y = self._get_fit_data()
             parameter_config = (
                 self
                 ._read_parameter_configuration()
             )
             model = self.parsed_model
+            self._fit_generation += 1
+            generation = self._fit_generation
+            result_queue = Queue()
+            self._fit_result_queue = result_queue
             cancel_event = Event()
             self._fit_cancel_event = cancel_event
             self._set_status("Fitting…", "warning")
@@ -2452,15 +2306,15 @@ class CurveFitApp:
                         parameters=parameter_config,
                         cancel_event=cancel_event,
                     )
-                    self._fit_result_queue.put(("success", result, x, y))
+                    result_queue.put(("success", result, x, y))
                 except InterruptedError:
-                    self._fit_result_queue.put(("cancelled", None, None, None))
+                    result_queue.put(("cancelled", None, None, None))
                 except Exception as exc:
-                    self._fit_result_queue.put(("error", exc, None, None))
+                    result_queue.put(("error", exc, None, None))
 
             self._fit_thread = Thread(target=run_fit, daemon=True)
             self._fit_thread.start()
-            self.root.after(50, self._poll_fit_result)
+            self.root.after(50, lambda: self._poll_fit_result(generation))
 
         except ValueError as exc:
             if not self.auto_fit.get():
@@ -2483,13 +2337,13 @@ class CurveFitApp:
             self.result_text.insert(tk.END, f"FIT FAILED\n\n{exc}")
             self._set_status(f"Fit failed: {exc}", "error")
 
-    def _poll_fit_result(self):
-        if self._closing:
+    def _poll_fit_result(self, generation):
+        if self._closing or generation != self._fit_generation:
             return
         try:
             status, payload, x, y = self._fit_result_queue.get_nowait()
         except Empty:
-            self.root.after(50, self._poll_fit_result)
+            self.root.after(50, lambda: self._poll_fit_result(generation))
             return
         self._fit_thread = None
         if status == "cancelled":
@@ -2512,8 +2366,9 @@ class CurveFitApp:
                 self.root.after_cancel(self.fit_job)
             except Exception:
                 pass
-        if self._fit_cancel_event is not None:
-            self._fit_cancel_event.set()
+        self._cancel_pending_fit()
+        if self._range_selector is not None:
+            self._range_selector.disconnect_events()
         plt.close("all")
         self.root.destroy()
 
@@ -2521,517 +2376,56 @@ class CurveFitApp:
     # Results
     # ========================================================
 
-    def _display_results(self,result,):
-        self.result_text.delete(
-            "1.0",
-            tk.END,
-        )
-        text = (
-            result.summary_text(
-                x_scale=float(
-                    self.x_scale.get()
-                ),
-                y_scale=float(
-                    self.y_scale.get()
-                ),
-            )
-        )
-        self.result_text.insert(
-            "1.0",
-            text,
-        )
+    def _display_results(self, result):
+        # Show the answer first; retain the complete, copyable report below it.
+        lines = ["Fitted parameters (value ± uncertainty)"]
+        for name in result.model.parameter_names:
+            value = result.parameters[name]
+            uncertainty = (f"± {result.errors.get(name, np.nan):.5g}"
+                           if name in result.free_parameters else "[fixed]")
+            lines.append(f"{name:>10s} = {value:.12g}   {uncertainty}")
+        report = result.summary_text(x_scale=float(self.x_scale.get()), y_scale=float(self.y_scale.get()))
+        self.result_text.delete("1.0", tk.END)
+        self.result_text.insert("1.0", "\n".join(lines) + "\n\nFULL REPORT\n\n" + report)
+        self.result_text.yview_moveto(0)
 
-# ========================================================
-# Export helpers
-# ========================================================
-
-        def _check_export_ready(
-            self
-        ):
-            if self.fit_result is None:
-                messagebox.showwarning(
-                    "No fit available",
-                    (
-                        "Run a successful fit "
-                        "before exporting."
-                    ),
-                )
-                return False
-
-            return True
-
-        def _get_export_names(
-            self
-        ):
-            function_name = (
-                self.export_function_name
-                .get()
-                .strip()
-            )
-            variable_name = (
-                self.export_variable_name
-                .get()
-                .strip()
-            )
-            if not function_name:
-                function_name = "F"
-
-            if not variable_name:
-                variable_name = "x"
-
-            return (
-                function_name,
-                variable_name,
-            )
-
-        @staticmethod
-        def _write_text_file(
-            filename,
-            text,
-        ):
-            with open(
-                filename,
-                "w",
-                encoding="utf-8",
-            ) as file:
-                file.write(
-                    text
-                )
-
-# ========================================================
-# Python export
-# ========================================================
-
-        def export_python_file(
-            self
-        ):
-            if not self._check_export_ready():
-                return
-
-            (
-                function_name,
-                variable_name,
-            ) = self._get_export_names()
-            filename = (
-                filedialog.asksaveasfilename(
-                    title="Export Python fit",
-                    defaultextension=".py",
-                    initialfile=(
-                        f"{function_name}.py"
-                    ),
-                    filetypes=[
-                        (
-                            "Python",
-                            "*.py",
-                        ),
-                        (
-                            "All files",
-                            "*.*",
-                        ),
-                    ],
-                )
-            )
-            if not filename:
-                return
-
-            try:
-                text = export_python(
-                    self.fit_result,
-                    function_name=(
-                        function_name
-                    ),
-                    variable_name=(
-                        variable_name
-                    ),
-                )
-                self._write_text_file(
-                    filename,
-                    text,
-                )
-                self._set_status(
-                    "Python fit exported",
-                    "success",
-                )
-
-            except Exception as exc:
-                messagebox.showerror(
-                    "Export error",
-                    str(exc),
-                )
-
-# ========================================================
-# Mathematica export
-# ========================================================
-
-        def export_mathematica_file(
-            self
-        ):
-            if not self._check_export_ready():
-                return
-
-            (
-                function_name,
-                variable_name,
-            ) = self._get_export_names()
-            filename = (
-                filedialog.asksaveasfilename(
-                    title=(
-                        "Export Mathematica fit"
-                    ),
-                    defaultextension=".wl",
-                    initialfile=(
-                        f"{function_name}.wl"
-                    ),
-                    filetypes=[
-                        (
-                            "Wolfram Language",
-                            "*.wl",
-                        ),
-                        (
-                            "Mathematica package",
-                            "*.m",
-                        ),
-                        (
-                            "All files",
-                            "*.*",
-                        ),
-                    ],
-                )
-            )
-            if not filename:
-                return
-
-            try:
-                text = export_mathematica(
-                    self.fit_result,
-                    function_name=(
-                        function_name
-                    ),
-                    variable_name=(
-                        variable_name
-                    ),
-                )
-                self._write_text_file(
-                    filename,
-                    text,
-                )
-                self._set_status(
-                    "Mathematica fit exported",
-                    "success",
-                )
-
-            except Exception as exc:
-                messagebox.showerror(
-                    "Export error",
-                    str(exc),
-                )
-
-# ========================================================
-# LaTeX export
-# ========================================================
-
-        def export_latex_file(
-            self
-        ):
-            if not self._check_export_ready():
-                return
-
-            (
-                function_name,
-                variable_name,
-            ) = self._get_export_names()
-            filename = (
-                filedialog.asksaveasfilename(
-                    title="Export LaTeX fit",
-                    defaultextension=".tex",
-                    initialfile=(
-                        f"{function_name}.tex"
-                    ),
-                    filetypes=[
-                        (
-                            "LaTeX",
-                            "*.tex",
-                        ),
-                        (
-                            "All files",
-                            "*.*",
-                        ),
-                    ],
-                )
-            )
-            if not filename:
-                return
-
-            try:
-                text = export_latex(
-                    self.fit_result,
-                    function_name=(
-                        function_name
-                    ),
-                    variable_name=(
-                        variable_name
-                    ),
-                )
-                self._write_text_file(
-                    filename,
-                    text,
-                )
-                self._set_status(
-                    "LaTeX fit exported",
-                    "success",
-                )
-
-            except Exception as exc:
-                messagebox.showerror(
-                    "Export error",
-                    str(exc),
-                )
-
-# ========================================================
-# Export all formats
-# ========================================================
-        def export_all_files(
-            self
-        ):
-            if not self._check_export_ready():
-                return
-
-            directory = filedialog.askdirectory(
-                title="Select export directory"
-            )
-            if not directory:
-                return
-
-            (
-                function_name,
-                variable_name,
-            ) = self._get_export_names()
-            try:
-
-                # ----------------------------------------------------
-                # Generate exports
-                # ----------------------------------------------------
-
-                python_text = export_python(
-                    self.fit_result,
-                    function_name=function_name,
-                    variable_name=variable_name,
-                )
-                mathematica_text = export_mathematica(
-                    self.fit_result,
-                    function_name=function_name,
-                    variable_name=variable_name,
-                )
-                latex_text = export_latex(
-                    self.fit_result,
-                    function_name=function_name,
-                    variable_name=variable_name,
-                )
-
-                # ----------------------------------------------------
-                # Output directory
-                # ----------------------------------------------------
-
-                base = Path(
-                    directory
-                )
-
-                # ----------------------------------------------------
-                # Write files
-                # ----------------------------------------------------
-
-                self._write_text_file(
-                    base / f"{function_name}.py",
-                    python_text,
-                )
-                self._write_text_file(
-                    base / f"{function_name}.wl",
-                    mathematica_text,
-                )
-                self._write_text_file(
-                    base / f"{function_name}.tex",
-                    latex_text,
-                )
-
-                # ----------------------------------------------------
-                # Success
-                # ----------------------------------------------------
-
-                self._set_status(
-                    "All fit formats exported",
-                    "success",
-                )
-                messagebox.showinfo(
-                    "Export complete",
-                    (
-                        "Fit exported as:\n\n"
-                        f"{function_name}.py\n"
-                        f"{function_name}.wl\n"
-                        f"{function_name}.tex"
-                    ),
-                )
-
-            except Exception as exc:
-                messagebox.showerror(
-                    "Export error",
-                    str(exc),
-                )
-# ========================================================
-    # Plot updating
-    # ========================================================
-
-    def _update_plot(
-        self,
-        result,
-    ):
-        if (
-            self.x is None
-            or self.y is None
-        ):
+    def _update_plot(self, result):
+        if self.data is None:
             return
-
-        x = self.x
-        y = self.y
-        xmin = np.min(x)
-        xmax = np.max(x)
-        dx = (
-            xmax - xmin
-        )
-        if dx == 0:
-            dx = max(
-                abs(xmin),
-                1.0,
-            )
-
-        x_plot = np.linspace(
-            xmin - 0.03 * dx,
-            xmax + 0.03 * dx,
-            1200,
-        )
-        y_plot = (
-            result.evaluate(
-                x_plot
-            )
-        )
-        finite = np.isfinite(
-            y_plot
-        )
-
-        # ----------------------------------------------------
-        # Clear and re-style
-        # ----------------------------------------------------
-
+        try:
+            all_x, all_y = self._get_scaled_data()
+            mask = self._fit_mask(all_x)
+        except ValueError as exc:
+            self._set_status(str(exc), "error")
+            return
+        if self._range_selector is not None:
+            self._range_selector.disconnect_events()
+            self._range_selector = None
         self.ax.clear()
         self._style_axes()
-
-        # ----------------------------------------------------
-        # Data
-        # ----------------------------------------------------
-
-        self.ax.scatter(
-            x,
-            y,
-            s=48,
-            color="#334155",
-            edgecolors="#ffffff",
-            linewidths=0.7,
-            label="Data",
-            zorder=3,
-        )
-
-        # ----------------------------------------------------
-        # Fit
-        # ----------------------------------------------------
-
-        if np.any(
-            finite
-        ):
-            self.ax.plot(
-                x_plot[
-                    finite
-                ],
-                y_plot[
-                    finite
-                ],
-                color=(
-                    PALETTE[
-                        "accent"
-                    ]
-                ),
-                linewidth=2.4,
-                label="Fit",
-                zorder=2,
-            )
-
-        # ----------------------------------------------------
-        # Labels
-        # ----------------------------------------------------
-
-        self.ax.set_xlabel(
-            self.x_label.get(),
-            fontsize=12,
-        )
-        self.ax.set_ylabel(
-            self.y_label.get(),
-            fontsize=12,
-        )
-        self.ax.set_title(
-            self.plot_title.get(),
-            fontsize=13,
-            pad=12,
-        )
-
-        # ----------------------------------------------------
-        # Legend
-        # ----------------------------------------------------
-
-        legend = self.ax.legend(
-            frameon=False,
-            fontsize=10,
-        )
-        if legend is not None:
-            for text in (
-                legend.get_texts()
-            ):
-                text.set_color(
-                    PALETTE[
-                        "text"
-                    ]
-                )
-
-        # ----------------------------------------------------
-        # Plot information
-        # ----------------------------------------------------
-
-        stats = (
-            result.statistics
-        )
-        if np.isfinite(
-            stats.r2
-        ):
-            r2_text = (
-                f"{stats.r2:.5f}"
-            )
-
-        else:
-            r2_text = "—"
-
-        self.plot_info.configure(
-            text=(
-                f"{len(x)} points"
-                f"   •   R² {r2_text}"
-                f"   •   RMSE "
-                f"{stats.rmse:.3g}"
-            )
-        )
-
-        # ----------------------------------------------------
-        # Draw
-        # ----------------------------------------------------
-
-        self.figure.tight_layout(
-            pad=2.0
-        )
+        if (~mask).any():
+            self.ax.scatter(all_x[~mask], all_y[~mask], s=35, color="#b2bec4", label="Excluded", zorder=2)
+        self.ax.scatter(all_x[mask], all_y[mask], s=48, color="#334155", edgecolors="#ffffff",
+                        linewidths=.7, label="Data in fit range", zorder=3)
+        if result is not None and self.x is not None:
+            domain = np.linspace(float(np.min(self.x)), float(np.max(self.x)), 1200)
+            values = result.evaluate(domain)
+            finite = np.isfinite(values)
+            self.ax.plot(domain[finite], values[finite], color=PALETTE["accent"], linewidth=2.4, label="Fit", zorder=2)
+        lower, upper = self._fit_bounds()
+        for bound in (lower, upper):
+            if bound is not None:
+                self.ax.axvline(bound, color=PALETTE["accent"], linestyle="--", linewidth=1)
+        self.ax.set_xlabel(self.x_label.get(), fontsize=12)
+        self.ax.set_ylabel(self.y_label.get(), fontsize=12)
+        self.ax.set_title(self.plot_title.get(), fontsize=13, pad=12)
+        self.ax.legend(frameon=False, fontsize=10)
+        info = f"{mask.sum()} / {len(all_x)} points included"
+        if result is not None:
+            stats = result.statistics
+            info += f"   •   R² {stats.r2:.5f}   •   RMSE {stats.rmse:.3g}"
+        self.plot_info.configure(text=info)
+        self.figure.tight_layout(pad=2.0)
         self.canvas.draw_idle()
 
     # ========================================================
@@ -3074,7 +2468,8 @@ def main():
     app = CurveFitApp(root)
     import sys
     if len(sys.argv) > 1:
-        root.after(250, app.load_file, sys.argv[1])
+        loader = app.load_session if Path(sys.argv[1]).suffix.lower() == ".fitlab" else app.load_file
+        root.after(250, loader, sys.argv[1])
     root.mainloop()
 
 if __name__ == "__main__":

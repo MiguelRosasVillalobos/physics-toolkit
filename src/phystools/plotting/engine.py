@@ -99,19 +99,13 @@ class PlotConfig:
             )
 
         if self.xlim is not None:
-            if (
-                self.xlim[0]
-                >= self.xlim[1]
-            ):
+            if not all(map(math.isfinite, self.xlim)) or self.xlim[0] >= self.xlim[1]:
                 raise ValueError(
                     "xlim must satisfy xmin < xmax."
                 )
 
         if self.ylim is not None:
-            if (
-                self.ylim[0]
-                >= self.ylim[1]
-            ):
+            if not all(map(math.isfinite, self.ylim)) or self.ylim[0] >= self.ylim[1]:
                 raise ValueError(
                     "ylim must satisfy ymin < ymax."
                 )
@@ -263,20 +257,17 @@ def draw_plot(
     # Labels
     # ========================================================
 
-    ax.set_xlabel(
-        config.xlabel
-    )
-    ax.set_ylabel(
-        config.ylabel
-    )
+    preset = get_style(config.style)
+    ax.set_xlabel(config.xlabel, fontsize=config.xlabel_size or preset.get("axes.labelsize", 30))
+    ax.set_ylabel(config.ylabel, fontsize=config.ylabel_size or preset.get("axes.labelsize", 30))
+    ax.tick_params(axis="x", labelsize=config.tick_size or preset.get("xtick.labelsize", 25))
+    ax.tick_params(axis="y", labelsize=config.tick_size or preset.get("ytick.labelsize", 25))
     if config.xlabel_size is not None:
         ax.xaxis.label.set_size(config.xlabel_size)
     if config.ylabel_size is not None:
         ax.yaxis.label.set_size(config.ylabel_size)
     if config.title:
-        title_options = {}
-        if config.title_size is not None:
-            title_options["fontsize"] = config.title_size
+        title_options = {"fontsize": config.title_size or preset.get("axes.titlesize", 30)}
         ax.set_title(config.title, **title_options)
     if config.title_position is not None:
         ax.title.set_position(config.title_position)
@@ -286,6 +277,9 @@ def draw_plot(
         ax.yaxis.set_label_coords(*config.ylabel_position)
     if config.tick_size is not None:
         ax.tick_params(labelsize=config.tick_size)
+
+    for text in (ax.xaxis.label, ax.yaxis.label, ax.title, *ax.get_xticklabels(), *ax.get_yticklabels()):
+        text.set_fontfamily(preset.get("font.family", "serif"))
 
     # ========================================================
     # Limits
@@ -387,7 +381,8 @@ def draw_plot(
                 frameon=config.legend_frame,
                 loc=config.legend_location,
                 bbox_to_anchor=config.legend_anchor,
-                fontsize=config.legend_fontsize,
+                fontsize=config.legend_fontsize or preset.get("legend.fontsize", 25),
+                title_fontsize=config.legend_fontsize or preset.get("legend.title_fontsize", preset.get("legend.fontsize", 25)),
                 ncol=config.legend_columns,
                 title=config.legend_title or None,
             )
@@ -400,7 +395,8 @@ def draw_plot(
                 loc=config.legend_location,
                 bbox_to_anchor=(config.legend_anchor or (1.02, 0.5)),
                 frameon=config.legend_frame,
-                fontsize=config.legend_fontsize,
+                fontsize=config.legend_fontsize or preset.get("legend.fontsize", 25),
+                title_fontsize=config.legend_fontsize or preset.get("legend.title_fontsize", preset.get("legend.fontsize", 25)),
                 ncol=config.legend_columns,
                 title=config.legend_title or None,
             )

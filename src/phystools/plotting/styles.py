@@ -19,13 +19,13 @@ STYLE_PRESETS = {
             "cm",
 
         "font.size":
-            14,
+            25,
 
         "axes.labelsize":
-            18,
+            30,
 
         "axes.titlesize":
-            17,
+            30,
 
         "axes.linewidth":
             1.2,
@@ -37,10 +37,10 @@ STYLE_PRESETS = {
             "0.20",
 
         "xtick.labelsize":
-            14,
+            25,
 
         "ytick.labelsize":
-            14,
+            25,
 
         "xtick.color":
             "0.30",
@@ -73,7 +73,9 @@ STYLE_PRESETS = {
             3,
 
         "legend.fontsize":
-            12,
+            25,
+
+        "legend.title_fontsize": 25,
 
         "legend.frameon":
             False,
