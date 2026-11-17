@@ -16,18 +16,57 @@ from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.backend_bases import MouseEvent
 import numpy as np
 import pandas as pd
+from PIL import Image
 
 from phystools.fit import fit_model, ParameterConfig, parse_model
 from phystools.fit.session import decode_result, encode_result, read_session, write_session
 from phystools.gui.fit_app import CurveFitApp
-from phystools.gui.plot_app import PlotLabApp
+from phystools.gui.plot_app import PdfExportDialog, PlotLabApp
 from phystools.gui.digit_app import DigitLab
 from phystools.gui.pdf_import import pdf_page_count, render_pdf_page
 from phystools.plotting import PlotConfig, PlotSeries, draw_plot
+from phystools.plotting.engine import export_figure, parse_pdf_background_color
 from phystools.plotting.panels import panel_config, validate_shared_axes
 
 
 class CoreFeatureTests(unittest.TestCase):
+    def test_pdf_background_color_and_legend_fill(self):
+        color = parse_pdf_background_color("HTML", "#DCEBFA")
+        self.assertEqual(parse_pdf_background_color("RGB", "220, 235, 250"), color)
+        np.testing.assert_allclose(parse_pdf_background_color("CMYK", "12 6 0 2"), (.8624, .9212, .98))
+        for color_format, value in (("HTML", "#mistake"), ("RGB", "256, 0, 50"), ("CMYK", "0 75 50 nan")):
+            with self.subTest(color_format=color_format), self.assertRaises(ValueError):
+                parse_pdf_background_color(color_format, value)
+
+        fig = plt.Figure()
+        ax, custom_ax = fig.subplots(ncols=2)
+        ax.plot([0, 1], [0, 1], label="Curve")
+        frame = ax.legend(facecolor="yellow", framealpha=.35).get_frame()
+        original_fill = frame.get_facecolor()
+        custom_fill = "#112233"
+        draw_plot(
+            custom_ax, [PlotSeries(name="Custom", x=np.array([0, 1]), y=np.array([0, 1]))],
+            PlotConfig(colors={"legend_background": custom_fill}),
+        )
+        custom_frame = custom_ax.get_legend().get_frame()
+        custom_rgba = (17 / 255, 34 / 255, 51 / 255, 1)
+        for background, expected in ((color, (*color, 1)), ("transparent", (1, 1, 1, 1))):
+            def check_fill(*args, **kwargs):
+                self.assertEqual(frame.get_facecolor(), expected)
+                self.assertEqual(custom_frame.get_facecolor(), custom_rgba)
+                self.assertTrue(kwargs["transparent"])
+                self.assertEqual(kwargs["facecolor"], "none" if background == "transparent" else color)
+            with (
+                self.subTest(background=background),
+                TemporaryDirectory() as directory,
+                patch.object(fig, "savefig", side_effect=check_fill),
+            ):
+                export_figure(fig, Path(directory) / "figure.pdf", pdf_background=background)
+            self.assertEqual(frame.get_facecolor(), original_fill)
+            self.assertEqual(frame.get_alpha(), .35)
+        with self.assertRaisesRegex(ValueError, "opaque"):
+            PlotConfig(colors={"legend_background": "none"})
+
     def test_result_roundtrip_including_nonfinite_uncertainty(self):
         x = np.linspace(0, 2, 20)
         result = fit_model(x, 1+2*x, parse_model("a+b*x"), {"a": ParameterConfig(), "b": ParameterConfig()})
@@ -244,6 +283,67 @@ class GraphicalFeatureTests(unittest.TestCase):
         self.pump()
         return app
 
+    def test_plotlab_paper_preset_and_single_column_export(self):
+        app = PlotLabApp(self.root)
+        self.root.geometry("1450x900+40+40")
+        x = np.linspace(0, 1, 20)
+        data = pd.DataFrame({"x": x, "a": x, "b": x**2, "c": x**3})
+        for index in (1, 2, 3):
+            app._append_column_series("data.csv", data, 0, index, f"Curve {index}")
+        app.records[-1].series.linewidth = 2.0
+        app.records[-1].series.linestyle = ":"
+        app._refresh_tree()
+        app.notebook.select(app.notebook.tabs()[1])
+        self.pump()
+
+        original_size = app._get_figure_config().figsize
+        app.style_combo.set("paper")
+        app.style_combo.event_generate("<<ComboboxSelected>>")
+        self.pump()
+        self.assertEqual(app._get_figure_config().figsize, original_size)
+        self.assertFalse(app.minor_ticks_var.get())
+        self.assertFalse(app.ax.get_legend().get_frame_on())
+        self.assertEqual(app.ax.xaxis.label.get_fontsize(), 9)
+        lines = app.ax.get_lines()[:3]
+        self.assertEqual([line.get_linewidth() for line in lines], [1.0, 1.0, 2.0])
+        self.assertEqual([line.get_linestyle() for line in lines], ["-", "--", ":"])
+
+        app.preset_size_button.invoke()
+        self.assertEqual(app._get_figure_config().figsize, (3.35, 2.55))
+        path = self.path / "paper.png"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)):
+            app.export_current_figure()
+        with Image.open(path) as exported:
+            self.assertEqual(exported.size, (1005, 765))
+        self.assertEqual(self.dialog_errors, [])
+
+    def test_pdf_export_dialog_passes_background_or_cancels(self):
+        app = self.plot_app()
+        path = self.path / "slides.PDF"
+
+        def choose_options(parent):
+            dialog = PdfExportDialog(parent)
+            if selected == "custom":
+                dialog.background_format.set("RGB")
+                dialog.background_value.set("220, 235, 250")
+            dialog.background.set(selected)
+            dialog.after_idle(dialog._accept if expected is not None else dialog.destroy)
+            return dialog
+
+        custom = (220 / 255, 235 / 255, 250 / 255)
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)):
+            for selected, expected in (("transparent", None), ("transparent", "transparent"), ("custom", custom)):
+                with (
+                    patch("phystools.gui.plot_app.PdfExportDialog", side_effect=choose_options),
+                    patch("phystools.gui.plot_app.export_figure") as export,
+                ):
+                    app.export_current_figure()
+                    if expected is None:
+                        export.assert_not_called()
+                    else:
+                        self.assertEqual(export.call_args.kwargs["pdf_color"], "rgb")
+                        self.assertEqual(export.call_args.kwargs["pdf_background"], expected)
+
     def test_independent_panels_roundtrip_and_export(self):
         app=self.plot_app()
         app._set_panel_target(0)
@@ -279,7 +379,11 @@ class GraphicalFeatureTests(unittest.TestCase):
         app.figure_height_var.set("7")
         for suffix in ("png","svg","pdf"):
             target=self.path/("figure."+suffix)
-            with patch("tkinter.filedialog.asksaveasfilename",return_value=str(target)):
+            options = {"pdf_color": "rgb", "pdf_background": "white"} if suffix == "pdf" else {}
+            with (
+                patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)),
+                patch.object(app, "_pdf_export_options", return_value=options),
+            ):
                 app.export_current_figure()
             self.assertGreater(target.stat().st_size,1000)
             np.testing.assert_allclose(app.figure.bbox.size,before,atol=1)
@@ -311,6 +415,29 @@ class GraphicalFeatureTests(unittest.TestCase):
         self.assertEqual(app.axes[0].xaxis.label.get_fontsize(),30)
         self.assertTrue(all(text.get_fontsize()==25 for text in app.axes[0].get_xticklabels()))
         self.assertIsNone(app._last_plot_error)
+
+    def test_legend_background_inherits_in_custom_panels(self):
+        app = self.plot_app()
+        app._set_panel_target(0)
+        app.title_var.set("Custom panel title")
+        app._plot_colors = {"xlabel": "#334455"}
+        app._set_panel_target(None)
+        app._plot_colors = {"legend_background": "#F5F8FC"}
+        app.schedule_redraw()
+        self.pump()
+        expected_fill = (245 / 255, 248 / 255, 252 / 255, 1)
+        self.assertEqual(app.axes[0].get_title(), "Custom panel title")
+        self.assertEqual(app.axes[0].xaxis.label.get_color(), "#334455")
+        self.assertEqual(app.axes[0].get_legend().get_frame().get_facecolor(), expected_fill)
+
+        app._set_panel_target(0)
+        self.assertEqual(app._plot_colors, {"xlabel": "#334455"})
+        app._plot_colors["legend_background"] = "#ddeeff"
+        app._set_panel_target(None)
+        app.schedule_redraw()
+        self.pump()
+        self.assertEqual(app.axes[0].get_legend().get_frame().get_facecolor(), (221 / 255, 238 / 255, 1, 1))
+        self.assertEqual(app.axes[1].get_legend().get_frame().get_facecolor(), expected_fill)
 
     def test_legacy_plotlab_and_shared_axis_conflict(self):
         app=self.plot_app()

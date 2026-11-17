@@ -5,221 +5,105 @@ import json
 import os
 from pathlib import Path
 from cycler import cycler
+
+# Qualitative palettes for distinct series (rather than continuous maps).
+# Okabe-Ito and Paul Tol palettes were designed for clear categorical
+# distinctions, including common forms of colour-vision deficiency.
+LINE_COLOR_PRESETS = {
+    # Yellow and pale gray are omitted from the line-first variants because
+    # they lose contrast on a white figure background.
+    "Okabe–Ito (lines)": ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000"),
+    "Paul Tol — Bright": ("#4477AA", "#EE6677", "#228833", "#66CCEE", "#AA3377"),
+    "Paul Tol — Muted": ("#332288", "#44AA99", "#117733", "#999933", "#CC6677", "#882255", "#AA4499"),
+    "Neon — lightsaber": ("#00A8FF", "#FF1744", "#00C853", "#7C4DFF", "#FF6D00", "#00BFA5", "#D500F9"),
+}
+
+# Recommended physical canvas sizes in inches. The figure width should match
+# the space the graphic will occupy in the document or slide.
+PRESET_FORMATS = {
+    "thesis": ((6.0, 4.0), "Thesis page: readable labels and minor ticks for close reading."),
+    "paper": ((3.35, 2.55), "Journal column: compact labels and fine strokes at about 85 mm wide."),
+    "presentation": ((11.0, 6.2), "Projected slide: large lettering, strong strokes and fewer tick marks."),
+}
+
 STYLE_PRESETS = {
-
-    # ========================================================
-    # Thesis
-    # ========================================================
-
     "thesis": {
-        "font.family":
-            "serif",
-
-        "mathtext.fontset":
-            "cm",
-
-        "font.size":
-            25,
-
-        "axes.labelsize":
-            30,
-
-        "axes.titlesize":
-            30,
-
-        "axes.linewidth":
-            1.2,
-
-        "axes.edgecolor":
-            "0.35",
-
-        "axes.labelcolor":
-            "0.20",
-
-        "xtick.labelsize":
-            25,
-
-        "ytick.labelsize":
-            25,
-
-        "xtick.color":
-            "0.30",
-
-        "ytick.color":
-            "0.30",
-
-        "xtick.direction":
-            "in",
-
-        "ytick.direction":
-            "in",
-
-        "xtick.top":
-            True,
-
-        "ytick.right":
-            True,
-
-        "xtick.major.size":
-            6,
-
-        "ytick.major.size":
-            6,
-
-        "xtick.minor.size":
-            3,
-
-        "ytick.minor.size":
-            3,
-
-        "legend.fontsize":
-            25,
-
-        "legend.title_fontsize": 25,
-
-        "legend.frameon":
-            False,
-
-        "lines.linewidth":
-            2.0,
-
-        "savefig.bbox":
-            "tight",
+        "font.family": "serif",
+        "mathtext.fontset": "cm",
+        "font.size": 10,
+        "axes.labelsize": 12,
+        "axes.titlesize": 14,
+        "axes.linewidth": 0.9,
+        "axes.spines.top": True,
+        "axes.spines.right": True,
+        "xtick.labelsize": 10,
+        "ytick.labelsize": 10,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "xtick.top": True,
+        "ytick.right": True,
+        "xtick.major.size": 4,
+        "ytick.major.size": 4,
+        "xtick.minor.size": 2,
+        "ytick.minor.size": 2,
+        "xtick.minor.visible": True,
+        "ytick.minor.visible": True,
+        "legend.fontsize": 10,
+        "legend.frameon": True,
+        "lines.linewidth": 1.5,
     },
-
-    # ========================================================
-    # Paper
-    # ========================================================
-
     "paper": {
-        "font.family":
-            "serif",
-
-        "mathtext.fontset":
-            "cm",
-
-        "font.size":
-            11,
-
-        "axes.labelsize":
-            13,
-
-        "axes.titlesize":
-            12,
-
-        "axes.linewidth":
-            1.0,
-
-        "xtick.labelsize":
-            10,
-
-        "ytick.labelsize":
-            10,
-
-        "xtick.direction":
-            "in",
-
-        "ytick.direction":
-            "in",
-
-        "xtick.top":
-            True,
-
-        "ytick.right":
-            True,
-
-        "xtick.major.size":
-            5,
-
-        "ytick.major.size":
-            5,
-
-        "xtick.minor.size":
-            2.5,
-
-        "ytick.minor.size":
-            2.5,
-
-        "legend.fontsize":
-            9,
-
-        "legend.frameon":
-            False,
-
-        "lines.linewidth":
-            1.8,
-
-        "savefig.bbox":
-            "tight",
+        "font.family": "sans-serif",
+        "mathtext.fontset": "dejavusans",
+        "font.size": 8,
+        "axes.labelsize": 9,
+        "axes.titlesize": 9,
+        "axes.linewidth": 0.7,
+        "axes.spines.top": True,
+        "axes.spines.right": True,
+        "xtick.labelsize": 8,
+        "ytick.labelsize": 8,
+        "xtick.direction": "out",
+        "ytick.direction": "out",
+        "xtick.top": False,
+        "ytick.right": False,
+        "xtick.major.size": 3,
+        "ytick.major.size": 3,
+        "xtick.minor.size": 1.5,
+        "ytick.minor.size": 1.5,
+        "xtick.minor.visible": False,
+        "ytick.minor.visible": False,
+        "legend.fontsize": 8,
+        "legend.frameon": False,
+        "lines.linewidth": 1.0,
     },
-
-    # ========================================================
-    # Presentation
-    # ========================================================
-
     "presentation": {
-        "font.family":
-            "serif",
-
-        "mathtext.fontset":
-            "cm",
-
-        "font.size":
-            17,
-
-        "axes.labelsize":
-            22,
-
-        "axes.titlesize":
-            21,
-
-        "axes.linewidth":
-            1.4,
-
-        "xtick.labelsize":
-            17,
-
-        "ytick.labelsize":
-            17,
-
-        "xtick.direction":
-            "in",
-
-        "ytick.direction":
-            "in",
-
-        "xtick.top":
-            True,
-
-        "ytick.right":
-            True,
-
-        "xtick.major.size":
-            7,
-
-        "ytick.major.size":
-            7,
-
-        "xtick.minor.size":
-            3.5,
-
-        "ytick.minor.size":
-            3.5,
-
-        "legend.fontsize":
-            15,
-
-        "legend.frameon":
-            False,
-
-        "lines.linewidth":
-            2.6,
-
-        "savefig.bbox":
-            "tight",
+        "font.family": "sans-serif",
+        "mathtext.fontset": "dejavusans",
+        "font.size": 25,
+        "axes.labelsize": 30,
+        "axes.titlesize": 32,
+        "axes.linewidth": 1.3,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "xtick.labelsize": 25,
+        "ytick.labelsize": 25,
+        "xtick.direction": "out",
+        "ytick.direction": "out",
+        "xtick.top": False,
+        "ytick.right": False,
+        "xtick.major.size": 6,
+        "ytick.major.size": 6,
+        "xtick.minor.size": 3,
+        "ytick.minor.size": 3,
+        "xtick.minor.visible": False,
+        "ytick.minor.visible": False,
+        "legend.fontsize": 25,
+        "legend.frameon": True,
+        "lines.linewidth": 2.8,
     },
 }
-DEFAULT_STYLE = "thesis"
+DEFAULT_STYLE = "presentation"
 
 
 def _custom_style_path():

@@ -22,12 +22,14 @@ import numpy as np
 import pandas as pd
 import sympy as sp
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from scipy.integrate import quad
 from scipy.optimize import brentq
 from matplotlib.widgets import RectangleSelector
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes, mark_inset
-from matplotlib.colors import is_color_like
+from matplotlib.colors import is_color_like, to_hex
 from matplotlib.patches import Rectangle
+from cycler import cycler
 from matplotlib.backends.backend_tkagg import (
     FigureCanvasTkAgg,
     NavigationToolbar2Tk,
@@ -38,6 +40,7 @@ from phystools.fit import (
     prepare_xy,
 )
 from phystools.plotting import (
+    DEFAULT_STYLE,
     PlotConfig,
     PlotSeries,
     draw_plot,
@@ -47,13 +50,15 @@ from phystools.plotting import (
     parse_function,
     style_names,
 )
-from phystools.plotting.styles import STYLE_PRESETS, save_custom_style
+from phystools.plotting.styles import LINE_COLOR_PRESETS, PRESET_FORMATS, STYLE_PRESETS, save_custom_style
+from phystools.plotting.engine import find_ghostscript, parse_pdf_background_color
 from phystools.plotting.panels import panel_config, validate_shared_axes
 from phystools.plotting.transforms import prepare_series_data
 from phystools.gui.theme import (
     PALETTE,
     configure_theme,
 )
+from phystools.gui.plot_style_dialogs import LegendOrderDialog, PlotColorsDialog
 
 from phystools.gui.widgets import (build_header, build_workspace, add_control_tab, style_toolbar)
 
@@ -870,11 +875,93 @@ class StylePresetDialog(tk.Toplevel):
         self.destroy()
 
 
-class BandDialog(tk.Toplevel):
-    """Choose the lower and upper series for a shaded uncertainty band."""
-    def __init__(self, parent, records):
+class PdfExportDialog(tk.Toplevel):
+    COLOR_EXAMPLES = {
+        "HTML": "Hex color, e.g. #DCEBFA",
+        "RGB": "RGB (0–255), e.g. 220, 235, 250",
+        "CMYK": "CMYK (0–100), e.g. 12, 6, 0, 2",
+    }
+
+    def __init__(self, parent):
         super().__init__(parent)
-        self.title("Add uncertainty band")
+        self.title("PDF export options")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result = None
+        self.color_space = tk.StringVar(self, "rgb")
+        self.background = tk.StringVar(self, "white")
+        self.background_format = tk.StringVar(self, "HTML")
+        self.background_value = tk.StringVar(self)
+
+        body = ttk.Frame(self, padding=18)
+        body.pack(fill="both", expand=True)
+        color = ttk.LabelFrame(body, text="Color space", padding=10)
+        color.pack(fill="x")
+        rgb = ttk.Radiobutton(color, text="RGB (screens)", variable=self.color_space, value="rgb")
+        rgb.pack(anchor="w")
+        cmyk = ttk.Radiobutton(color, text="CMYK (print)", variable=self.color_space, value="cmyk")
+        cmyk.pack(anchor="w", pady=(4, 0))
+        if find_ghostscript() is None:
+            cmyk.state(["disabled"])
+            ttk.Label(color, text="CMYK requires Ghostscript on PATH.", style="Muted.TLabel").pack(anchor="w")
+
+        background = ttk.LabelFrame(body, text="Background", padding=10)
+        background.pack(fill="x", pady=(10, 0))
+        ttk.Radiobutton(background, text="White", variable=self.background, value="white").pack(anchor="w")
+        ttk.Radiobutton(background, text="Transparent (no background)", variable=self.background,
+                        value="transparent").pack(anchor="w", pady=(4, 0))
+        ttk.Radiobutton(background, text="Custom color", variable=self.background,
+                        value="custom").pack(anchor="w", pady=(4, 0))
+        custom = ttk.Frame(background)
+        custom.pack(fill="x", pady=(6, 0))
+        self.background_format_combo = ttk.Combobox(
+            custom, textvariable=self.background_format, values=tuple(self.COLOR_EXAMPLES), width=7,
+        )
+        self.background_format_combo.pack(side="left", padx=(0, 6))
+        self.background_entry = ttk.Entry(custom, textvariable=self.background_value, width=23)
+        self.background_entry.pack(side="left", fill="x", expand=True)
+        self.background_hint = ttk.Label(background, style="Muted.TLabel")
+        self.background_hint.pack(anchor="w", pady=(4, 0))
+        self.background.trace_add("write", self._update_custom_background)
+        self.background_format.trace_add("write", self._update_custom_background)
+        self._update_custom_background()
+
+        buttons = ttk.Frame(body)
+        buttons.pack(anchor="e", pady=(14, 0))
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(buttons, text="Export PDF", style="Primary.TButton", command=self._accept).pack(side="right")
+        self.bind("<Return>", lambda _event: self._accept())
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.wait_visibility()
+        self.grab_set()
+        rgb.focus_set()
+
+    def _update_custom_background(self, *_args):
+        enabled = self.background.get() == "custom"
+        self.background_format_combo.configure(state="readonly" if enabled else "disabled")
+        self.background_entry.configure(state="normal" if enabled else "disabled")
+        self.background_hint.configure(text=self.COLOR_EXAMPLES[self.background_format.get()] if enabled else "")
+
+    def _accept(self):
+        background = self.background.get()
+        if background == "custom":
+            try:
+                background = parse_pdf_background_color(self.background_format.get(), self.background_value.get())
+            except ValueError as exc:
+                messagebox.showerror("Invalid background color", str(exc), parent=self)
+                self.background_entry.focus_set()
+                return
+        self.result = {"pdf_color": self.color_space.get(), "pdf_background": background}
+        self.destroy()
+
+
+class BandDialog(tk.Toplevel):
+    """Create or edit a band using stable series IDs to restore its curves."""
+    def __init__(self, parent, records, initial=None):
+        super().__init__(parent)
+        editing = initial is not None
+        initial = initial or {}
+        self.title("Edit uncertainty band" if editing else "Add uncertainty band")
         self.transient(parent)
         self.result = None
         self.records_by_label = {
@@ -882,11 +969,14 @@ class BandDialog(tk.Toplevel):
             for index, record in enumerate(records)
         }
         labels = tuple(self.records_by_label)
-        self.lower = tk.StringVar(self, labels[0] if labels else "")
-        self.upper = tk.StringVar(self, labels[1] if len(labels) > 1 else "")
-        self.color = tk.StringVar(self, "#16a6a1")
-        self.alpha = tk.StringVar(self, "0.22")
-        self.label = tk.StringVar(self, "Uncertainty")
+        labels_by_id = {record.series_id: label for label, record in self.records_by_label.items()}
+        lower = labels_by_id.get(initial.get("lower_id"), "") if editing else labels[0] if labels else ""
+        upper = labels_by_id.get(initial.get("upper_id"), "") if editing else labels[1] if len(labels) > 1 else ""
+        self.lower = tk.StringVar(self, lower)
+        self.upper = tk.StringVar(self, upper)
+        self.color = tk.StringVar(self, initial.get("color", "#16a6a1"))
+        self.alpha = tk.StringVar(self, str(initial.get("alpha", 0.22)))
+        self.label = tk.StringVar(self, initial.get("label", "Uncertainty"))
         body = ttk.Frame(self, padding=18)
         body.grid(sticky="nsew")
         body.columnconfigure(1, weight=1)
@@ -906,12 +996,18 @@ class BandDialog(tk.Toplevel):
         buttons = ttk.Frame(body)
         buttons.grid(row=6, column=0, columnspan=2, sticky="e")
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(buttons, text="Add band", style="Primary.TButton", command=self._accept).pack(side="right")
+        ttk.Button(buttons, text="Save changes" if editing else "Add band", style="Primary.TButton", command=self._accept).pack(side="right")
+        self.bind("<Return>", lambda _event: self._accept())
+        self.bind("<Escape>", lambda _event: self.destroy())
         self.grab_set()
         self.resizable(False, False)
 
     def _choose_color(self):
-        _rgb, color = colorchooser.askcolor(color=self.color.get(), parent=self, title="Uncertainty band color")
+        try:
+            initial_color = to_hex(self.color.get())
+        except ValueError:
+            initial_color = "#16a6a1"
+        _rgb, color = colorchooser.askcolor(color=initial_color, parent=self, title="Uncertainty band color")
         if color:
             self.color.set(color)
 
@@ -995,6 +1091,8 @@ class PlotLabApp:
         self._panel_configs = {}
         self._editing_panel = None
         self._loaded_plot_controls = None
+        self._plot_colors = {}
+        self._legend_order = ()
         self.panel_target = tk.StringVar(root, "Figure defaults")
 
         # ----------------------------------------------------
@@ -1121,16 +1219,8 @@ class PlotLabApp:
         # Appearance
         # ----------------------------------------------------
 
-        self.linewidth_var = (
-            tk.StringVar(
-                value="2.0"
-            )
-        )
-        self.linestyle_var = (
-            tk.StringVar(
-                value="-"
-            )
-        )
+        self.linewidth_var = tk.StringVar()
+        self.linestyle_var = tk.StringVar(value="auto")
         self.marker_var = (
             tk.StringVar(
                 value="o"
@@ -1172,8 +1262,9 @@ class PlotLabApp:
         self.xlabel_position_var = tk.StringVar(value="")
         self.ylabel_position_var = tk.StringVar(value="")
         self.title_position_var = tk.StringVar(value="")
-        self.figure_width_var = tk.StringVar(value="8.5")
-        self.figure_height_var = tk.StringVar(value="6.5")
+        width, height = PRESET_FORMATS[DEFAULT_STYLE][0]
+        self.figure_width_var = tk.StringVar(value=f"{width:g}")
+        self.figure_height_var = tk.StringVar(value=f"{height:g}")
         self.export_dpi_var = tk.StringVar(value="300")
 
         # ----------------------------------------------------
@@ -1223,7 +1314,8 @@ class PlotLabApp:
         self.legend_size_var = tk.StringVar(value="")
         self.legend_columns_var = tk.StringVar(value="1")
         self.legend_title_var = tk.StringVar(value="")
-        self.legend_frame_var = tk.BooleanVar(value=False)
+        self.legend_frame_var = tk.BooleanVar(value=STYLE_PRESETS[DEFAULT_STYLE]["legend.frameon"])
+        self.line_palette_var = tk.StringVar(value="Okabe–Ito (lines)")
 
         # ----------------------------------------------------
         # Style
@@ -1231,7 +1323,7 @@ class PlotLabApp:
 
         self.style_var = (
             tk.StringVar(
-                value="thesis"
+                value=DEFAULT_STYLE
             )
         )
 
@@ -1246,7 +1338,7 @@ class PlotLabApp:
         )
         self.minor_ticks_var = (
             tk.BooleanVar(
-                value=True
+                value=STYLE_PRESETS[DEFAULT_STYLE]["xtick.minor.visible"]
             )
         )
 
@@ -1307,6 +1399,7 @@ class PlotLabApp:
             self.title_position_var,
             self.figure_width_var,
             self.figure_height_var,
+            self.line_palette_var,
             self.legend_anchor_x_var,
             self.legend_anchor_y_var,
             self.legend_size_var,
@@ -1387,6 +1480,13 @@ class PlotLabApp:
         ttk.Button(box, text="Reset this panel to figure defaults", command=self.reset_panel_settings).grid(row=1, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(box, text="Choose a panel to edit its axes, title and legend independently. Figure defaults apply to panels without custom settings.",
                   style="Muted.TLabel", wraplength=330).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        actions = ttk.Frame(box, style="Surface.TFrame")
+        actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        actions.columnconfigure((0, 1), weight=1)
+        self.plot_colors_button = ttk.Button(actions, text="Plot colors…", command=self.edit_plot_colors)
+        self.plot_colors_button.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.legend_order_button = ttk.Button(actions, text="Legend order…", command=self.edit_legend_order)
+        self.legend_order_button.grid(row=0, column=1, sticky="ew", padx=(3, 0))
         settings = ttk.Frame(parent, style="Sidebar.TFrame")
         settings.grid(row=1, column=0, sticky="ew")
         settings.columnconfigure(0, weight=1)
@@ -1419,12 +1519,15 @@ class PlotLabApp:
     def _set_panel_target(self, target, defaults=None):
         defaults = defaults or self._get_figure_config()
         config = defaults if target is None else self._panel_config(target, defaults)
+        controls = asdict(config)
+        if target is not None:
+            controls["colors"] = self._panel_configs.get(target, {}).get("colors", {})
         self._editing_panel = target
         self.panel_target.set("Figure defaults" if target is None else f"Panel {target+1}")
         loading = self._loading_series
         self._loading_series = True
         try:
-            self._restore_plot_controls(asdict(config), int(self.export_dpi_var.get()))
+            self._restore_plot_controls(controls, int(self.export_dpi_var.get()))
             self._loaded_plot_controls = asdict(self._get_plot_config())
         finally:
             self._loading_series = loading
@@ -1442,6 +1545,43 @@ class PlotLabApp:
         self.panel_target_combo.configure(values=("Figure defaults", *(f"Panel {i+1}" for i in range(count))))
         if self._editing_panel is not None and self._editing_panel >= count:
             self._set_panel_target(None)
+
+    def edit_plot_colors(self):
+        dialog = PlotColorsDialog(self.root, self._plot_colors, inherit=self._editing_panel is not None)
+        self.root.wait_window(dialog)
+        if dialog.result is not None:
+            self._plot_colors = dialog.result
+            self.schedule_redraw()
+
+    def edit_legend_order(self):
+        if self.redraw_job is not None:
+            self.root.after_cancel(self.redraw_job)
+        self._redraw()
+        if self._last_plot_error is not None:
+            return
+        entries = {}
+        for panel, ax in enumerate(self.axes):
+            if self._editing_panel is not None and panel != self._editing_panel:
+                continue
+            handles, labels = ax.get_legend_handles_labels()
+            for handle, label in zip(handles, labels):
+                entry_id = handle.get_gid()
+                if entry_id is None:
+                    continue
+                source = "Curve"
+                if entry_id.startswith("band-"):
+                    source = "Band"
+                if len(self.axes) > 1:
+                    source = f"Panel {panel + 1} · {source}"
+                entries[entry_id] = (label, source)
+        if not entries:
+            messagebox.showinfo("Legend order", "Add a visible curve or band first.", parent=self.root)
+            return
+        dialog = LegendOrderDialog(self.root, entries, self._legend_order)
+        self.root.wait_window(dialog)
+        if dialog.result is not None:
+            self._legend_order = dialog.result
+            self.schedule_redraw()
 
     def _build_series_list(
         self,
@@ -2135,7 +2275,7 @@ class PlotLabApp:
 
         ttk.Label(
             box,
-            text="Line width",
+            text="Line width (pt)",
         ).grid(
             row=0,
             column=0,
@@ -2178,6 +2318,7 @@ class PlotLabApp:
                 self.linestyle_var
             ),
             values=(
+                "auto",
                 "-",
                 "--",
                 "-.",
@@ -2335,6 +2476,8 @@ class PlotLabApp:
         ttk.Button(color_row, text="Pick…", command=self.choose_series_color).grid(
             row=0, column=1, padx=(5, 0),
         )
+        ttk.Label(box, text="Leave width blank to use the preset. Auto uses different line patterns.",
+                  style="Muted.TLabel", wraplength=320).grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
     # ========================================================
     # Global labels
@@ -2661,6 +2804,36 @@ class PlotLabApp:
     # Style controls
     # ========================================================
 
+    def _update_preset_hint(self, *_args):
+        name = self.style_var.get()
+        preset_format = PRESET_FORMATS.get(name)
+        self.preset_size_button.configure(state="normal" if preset_format else "disabled")
+        if preset_format is None:
+            self.preset_hint.configure(text="Custom style. Set the physical dimensions in Export.")
+            return
+        (width, height), description = preset_format
+        preset = STYLE_PRESETS[name]
+        self.preset_hint.configure(text=(
+            f"{description}\n"
+            f"{width:g} × {height:g} in · Axis labels {preset['axes.labelsize']:g} pt\n"
+            f"Tick labels / legend {preset['xtick.labelsize']:g} pt"
+        ))
+
+    def _apply_style_preset(self, _event=None):
+        name = self.style_var.get()
+        if name in PRESET_FORMATS:
+            preset = STYLE_PRESETS[name]
+            self.minor_ticks_var.set(preset["xtick.minor.visible"])
+            self.legend_frame_var.set(preset["legend.frameon"])
+        self.schedule_redraw()
+
+    def _apply_preset_size(self):
+        preset_format = PRESET_FORMATS.get(self.style_var.get())
+        if preset_format is not None:
+            (width, height), _description = preset_format
+            self.figure_width_var.set(f"{width:g}")
+            self.figure_height_var.set(f"{height:g}")
+
     def _build_style_controls(
         self,
         parent,
@@ -2687,16 +2860,12 @@ class PlotLabApp:
         # Preset
         # ----------------------------------------------------
 
-        ttk.Label(
-            box,
-            text="Preset",
-        ).grid(
-            row=0,
-            column=0,
-            sticky="w",
-        )
+        preset_controls = ttk.Frame(box, style="Surface.TFrame")
+        preset_controls.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+        preset_controls.columnconfigure(1, weight=1)
+        ttk.Label(preset_controls, text="Preset").grid(row=0, column=0, sticky="w")
         style_combo = ttk.Combobox(
-            box,
+            preset_controls,
             textvariable=(
                 self.style_var
             ),
@@ -2715,11 +2884,14 @@ class PlotLabApp:
             ),
         )
         self.style_combo = style_combo
-        style_combo.bind(
-            "<<ComboboxSelected>>",
-            lambda event:
-                self.schedule_redraw(),
-        )
+        style_combo.bind("<<ComboboxSelected>>", self._apply_style_preset)
+        self.preset_hint = ttk.Label(preset_controls, style="Muted.TLabel", wraplength=325, justify="left")
+        self.preset_hint.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 5))
+        self.preset_size_button = ttk.Button(preset_controls, text="Use suggested export size",
+                                             command=self._apply_preset_size)
+        self.preset_size_button.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.style_var.trace_add("write", self._update_preset_hint)
+        self._update_preset_hint()
 
         # ----------------------------------------------------
         # Legend
@@ -2884,6 +3056,21 @@ class PlotLabApp:
         ttk.Button(box, text="Reset legend position", command=self.reset_legend_position).grid(
             row=11, column=0, columnspan=2, sticky="ew", pady=(6, 0),
         )
+        ttk.Label(box, text="Line color preset").grid(row=12, column=0, sticky="w", pady=(10, 0))
+        palette_combo = ttk.Combobox(
+            box,
+            textvariable=self.line_palette_var,
+            values=tuple(LINE_COLOR_PRESETS),
+            state="readonly",
+        )
+        palette_combo.grid(row=12, column=1, sticky="ew", padx=(8, 0), pady=(10, 0))
+        palette_combo.bind("<<ComboboxSelected>>", lambda _event: self.schedule_redraw())
+        ttk.Label(
+            box,
+            text="Qualitative palettes designed to distinguish series and support color-vision accessibility.",
+            style="Muted.TLabel",
+            wraplength=320,
+        ).grid(row=13, column=0, columnspan=2, sticky="w", pady=(3, 0))
 
     # ========================================================
     # Export controls
@@ -2945,10 +3132,15 @@ class PlotLabApp:
         )
         ttk.Button(
             box,
-            text="Batch export…",
-            command=self.export_batch,
+            text="Preview PDF / SVG…",
+            command=self.preview_export,
             style="Accent.TButton",
         ).grid(row=6, column=0, sticky="ew", pady=(6, 0))
+        ttk.Button(
+            box,
+            text="Batch export…",
+            command=self.export_batch,
+        ).grid(row=7, column=0, sticky="ew", pady=(6, 0))
         ttk.Label(
             box,
             text=(
@@ -2957,7 +3149,7 @@ class PlotLabApp:
             ),
             style="Muted.TLabel",
         ).grid(
-            row=7,
+            row=8,
             column=0,
             sticky="w",
             pady=(
@@ -3020,21 +3212,32 @@ class PlotLabApp:
         buttons.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         buttons.columnconfigure(0, weight=1)
         buttons.columnconfigure(1, weight=1)
+        buttons.columnconfigure(2, weight=1)
         ttk.Button(buttons, text="Add band…", command=self.add_uncertainty_band, style="Accent.TButton").grid(row=0, column=0, sticky="ew", padx=(0, 3))
-        ttk.Button(buttons, text="Remove", command=self.remove_uncertainty_band, style="Secondary.TButton").grid(row=0, column=1, sticky="ew", padx=(3, 0))
-        self.bands_tree = ttk.Treeview(box, columns=("color", "alpha"), show="tree headings", height=4, style="PlotLab.Treeview")
-        self.bands_tree.heading("#0", text="Lower ↔ upper")
+        self.edit_band_button = ttk.Button(buttons, text="Edit band…", command=self.edit_uncertainty_band, state="disabled")
+        self.edit_band_button.grid(row=0, column=1, sticky="ew", padx=3)
+        self.remove_band_button = ttk.Button(buttons, text="Remove", command=self.remove_uncertainty_band, style="Secondary.TButton", state="disabled")
+        self.remove_band_button.grid(row=0, column=2, sticky="ew", padx=(3, 0))
+        self.bands_tree = ttk.Treeview(box, columns=("color", "alpha"), show="tree headings", height=4, selectmode="browse", style="PlotLab.Treeview")
+        self.bands_tree.heading("#0", text="Band / curves")
         self.bands_tree.heading("color", text="Color")
         self.bands_tree.heading("alpha", text="Opacity")
         self.bands_tree.column("#0", width=205, stretch=True)
         self.bands_tree.column("color", width=80, anchor="center", stretch=False)
         self.bands_tree.column("alpha", width=60, anchor="center", stretch=False)
         self.bands_tree.grid(row=1, column=0, sticky="ew")
-        ttk.Label(box, text="Select two curves from the same panel to shade the area between them.", style="Muted.TLabel", wraplength=330).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.bands_tree.bind("<<TreeviewSelect>>", self._update_band_actions)
+        self.bands_tree.bind("<Double-1>", self._edit_band_at_pointer)
+        self.bands_tree.bind("<Return>", lambda _event: self.edit_uncertainty_band() or "break")
+        self.bands_tree.bind("<Delete>", lambda _event: self.remove_uncertainty_band() or "break")
+        ttk.Label(box, text="Select a band and choose Edit band…, or double-click its row. Both curves must belong to the same panel.", style="Muted.TLabel", wraplength=330).grid(row=2, column=0, sticky="w", pady=(6, 0))
 
-    def _refresh_bands_tree(self):
+    def _refresh_bands_tree(self, selected_index=None):
         if not hasattr(self, "bands_tree"):
             return
+        selection = (str(selected_index),) if selected_index is not None else self.bands_tree.selection()
+        focus = str(selected_index) if selected_index is not None else self.bands_tree.focus()
+        scroll_position = self.bands_tree.yview()[0]
         self.bands_tree.delete(*self.bands_tree.get_children())
         records = {record.series_id: record for record in self.records}
         for index, band in enumerate(self.uncertainty_bands):
@@ -3042,7 +3245,34 @@ class PlotLabApp:
             upper = records.get(band["upper_id"])
             lower_name = lower.series.name if lower else "missing lower curve"
             upper_name = upper.series.name if upper else "missing upper curve"
-            self.bands_tree.insert("", "end", iid=str(index), text=f"{lower_name} ↔ {upper_name}", values=(band["color"], f"{band['alpha']:.2g}"))
+            label = band.get("label") or "Uncertainty"
+            self.bands_tree.insert("", "end", iid=str(index), text=f"{label} · {lower_name} ↔ {upper_name}", values=(band["color"], f"{band['alpha']:.2g}"))
+        self.bands_tree.selection_set(tuple(item for item in selection if self.bands_tree.exists(item)))
+        if self.bands_tree.exists(focus):
+            self.bands_tree.focus(focus)
+        self.bands_tree.yview_moveto(scroll_position)
+        if selected_index is not None and self.bands_tree.selection():
+            self.bands_tree.see(str(selected_index))
+        self._update_band_actions()
+
+    def _selected_band_index(self):
+        selection = self.bands_tree.selection()
+        if not selection:
+            return None
+        index = int(selection[0])
+        return index if 0 <= index < len(self.uncertainty_bands) else None
+
+    def _update_band_actions(self, _event=None):
+        state = "normal" if self._selected_band_index() is not None else "disabled"
+        self.edit_band_button.configure(state=state)
+        self.remove_band_button.configure(state=state)
+
+    def _edit_band_at_pointer(self, event):
+        item = self.bands_tree.identify_row(event.y)
+        if item:
+            self.bands_tree.selection_set(item)
+            self.edit_uncertainty_band()
+            return "break"
 
     def add_uncertainty_band(self):
         if len(self.records) < 2:
@@ -3052,19 +3282,30 @@ class PlotLabApp:
         self.root.wait_window(dialog)
         if dialog.result is None:
             return
-        self.uncertainty_bands.append(dialog.result)
-        self._refresh_bands_tree()
+        self.uncertainty_bands.append({**dialog.result, "band_id": uuid4().hex})
+        self._refresh_bands_tree(selected_index=len(self.uncertainty_bands) - 1)
+        self.schedule_redraw()
+
+    def edit_uncertainty_band(self):
+        index = self._selected_band_index()
+        if index is None:
+            return
+        original = self.uncertainty_bands[index]
+        dialog = BandDialog(self.root, self.records, initial=dict(original))
+        self.root.wait_window(dialog)
+        if dialog.result is None:
+            return
+        self.uncertainty_bands[index] = {**original, **dialog.result}
+        self._refresh_bands_tree(selected_index=index)
         self.schedule_redraw()
 
     def remove_uncertainty_band(self):
-        selection = self.bands_tree.selection()
-        if not selection:
+        index = self._selected_band_index()
+        if index is None:
             return
-        index = int(selection[0])
-        if 0 <= index < len(self.uncertainty_bands):
-            del self.uncertainty_bands[index]
-            self._refresh_bands_tree()
-            self.schedule_redraw()
+        del self.uncertainty_bands[index]
+        self._refresh_bands_tree()
+        self.schedule_redraw()
 
     # ========================================================
     # Plot area
@@ -3736,6 +3977,7 @@ class PlotLabApp:
                 panel = self.axes.index(ax)
                 defaults = self._get_figure_config()
                 values = asdict(replace(self._panel_config(panel, defaults), legend_location="lower left", legend_anchor=(anchor.x0, anchor.y0)))
+                values["colors"] = self._panel_configs.get(panel, {}).get("colors", {})
                 self._panel_configs[panel] = values
                 if self._editing_panel == panel:
                     self._set_panel_target(panel, defaults=defaults)
@@ -3972,11 +4214,7 @@ class PlotLabApp:
         # Appearance
         # ----------------------------------------------------
 
-        self.linewidth_var.set(
-            str(
-                series.linewidth
-            )
-        )
+        self.linewidth_var.set("" if series.linewidth is None else str(series.linewidth))
         self.linestyle_var.set(
             series.linestyle
         )
@@ -4159,9 +4397,7 @@ class PlotLabApp:
             normalization_x=(
                 normalization_x
             ),
-            linewidth=float(
-                self.linewidth_var.get()
-            ),
+            linewidth=self._parse_optional_float(self.linewidth_var.get(), "Line width"),
             linestyle=(
                 self.linestyle_var.get()
             ),
@@ -4405,7 +4641,17 @@ class PlotLabApp:
             xlabel_position=self._parse_position(self.xlabel_position_var.get(), "X label position"),
             ylabel_position=self._parse_position(self.ylabel_position_var.get(), "Y label position"),
             title_position=self._parse_position(self.title_position_var.get(), "Title position"),
+            colors=self._plot_colors,
+            legend_order=self._legend_order,
         )
+
+    def _get_render_style(self, name):
+        """Return a Matplotlib style with the selected qualitative line palette."""
+        values = get_style(name)
+        colors = LINE_COLOR_PRESETS.get(self.line_palette_var.get())
+        if colors:
+            values["axes.prop_cycle"] = cycler(color=colors)
+        return values
 
     # ========================================================
     # Scheduling
@@ -4569,8 +4815,9 @@ class PlotLabApp:
                 ax.plot([item["x0"], item["x0"], item["x1"], item["x1"]], [y-height, y, y, y-height], color=PALETTE["accent"], clip_on=False)
                 ax.text((item["x0"] + item["x1"]) / 2, y, item["text"], ha="center", va="bottom")
 
-    def _draw_uncertainty_bands(self, ax, records):
+    def _draw_uncertainty_bands(self, ax, records, *, identify=False):
         records_by_id = {record.series_id: record for record in records}
+        legend_overlays = {}
         for band in self.uncertainty_bands:
             lower = records_by_id.get(band["lower_id"])
             upper = records_by_id.get(band["upper_id"])
@@ -4594,18 +4841,31 @@ class PlotLabApp:
             low = np.interp(grid, x_lower, y_lower)
             high = np.interp(grid, x_upper, y_upper)
             label = band.get("label") or f"{lower.series.name} – {upper.series.name}"
-            ax.fill_between(grid, low, high, color=band["color"], alpha=band["alpha"], label=label, linewidth=0, zorder=0.5)
+            gid = f"band-{band['band_id']}" if identify else None
+            fill = ax.fill_between(grid, low, high, color=band["color"], alpha=band["alpha"], label=label,
+                                   linewidth=0, zorder=0.5, gid=gid)
             mean = 0.5 * (low + high)
-            ax.plot(
+            center, = ax.plot(
                 grid,
                 mean,
                 color=band["color"],
                 alpha=0.98,
                 linewidth=1.8,
                 linestyle="--",
-                label=f"{label} mean",
+                label="_nolegend_",
                 zorder=2.5,
+                gid=f"{gid}-mean" if gid is not None else None,
             )
+            legend_overlays[fill] = center
+        return legend_overlays
+
+    def _draw_panel_plot(self, ax, records, config):
+        legend_overlays = self._draw_uncertainty_bands(ax, records, identify=True)
+        draw_plot(
+            ax, [record.series for record in records], config, clear=False,
+            series_ids=[f"series-{record.series_id}" for record in records],
+            legend_overlays=legend_overlays,
+        )
 
     def _pick_annotation(self, event):
         if event.artist in self._annotation_artist_map:
@@ -4711,7 +4971,7 @@ class PlotLabApp:
                 if previous_legend is not None:
                     previous_legend.set_draggable(False)
             self.figure.clear()
-            with plt.rc_context(get_style(config.style)):
+            with plt.rc_context(self._get_render_style(config.style)):
                 axes_grid = self.figure.subplots(rows, columns, sharex=self.share_x_var.get(), sharey=self.share_y_var.get(), squeeze=False)
             self.axes = list(axes_grid.flat)
             active_panel = 0
@@ -4722,9 +4982,7 @@ class PlotLabApp:
             self.ax = self.axes[active_panel]
             self._hover_artists = {}
             self._annotation_artist_map = {}
-            style = get_style(
-                config.style
-            )
+            style = self._get_render_style(config.style)
             with plt.rc_context(
                 style
             ):
@@ -4732,10 +4990,9 @@ class PlotLabApp:
                     if not group:
                         ax.set_visible(False)
                         continue
-                    self._draw_uncertainty_bands(ax, panel_records[panel])
                     panel_settings = configs[panel]
-                    with plt.rc_context(get_style(panel_settings.style)):
-                        draw_plot(ax=ax, series=group, config=panel_settings, clear=False)
+                    with plt.rc_context(self._get_render_style(panel_settings.style)):
+                        self._draw_panel_plot(ax, panel_records[panel], panel_settings)
                         self._draw_annotations(ax)
                         self._draw_insets(panel_settings, group, ax=ax)
                     hover_label = ax.annotate(
@@ -4893,6 +5150,7 @@ class PlotLabApp:
             "format": "phystools-plotlab",
             "version": 2,
             "plot": asdict(self._get_figure_config()),
+            "line_palette": self.line_palette_var.get(),
             "panels": {str(index): values for index, values in self._panel_configs.items()},
             "editing_panel": self._editing_panel,
             "subplot_layout": {
@@ -4968,6 +5226,9 @@ class PlotLabApp:
         return "" if value is None else f"{value[0]:g}, {value[1]:g}"
 
     def _restore_plot_controls(self, config, dpi):
+        self._plot_colors = dict(config.get("colors", {}))
+        self._legend_order = tuple(config.get("legend_order", ()))
+
         def set_text(variable, value):
             variable.set("" if value is None else str(value))
 
@@ -4997,9 +5258,13 @@ class PlotLabApp:
         anchor = config.get("legend_anchor")
         set_text(self.legend_anchor_x_var, anchor[0] if anchor else None)
         set_text(self.legend_anchor_y_var, anchor[1] if anchor else None)
-        self.legend_frame_var.set(config.get("legend_frame", False))
+        preset = STYLE_PRESETS.get(config.get("style"), {})
+        legend_frame = config.get("legend_frame")
+        self.legend_frame_var.set(preset.get("legend.frameon", True) if legend_frame is None else legend_frame)
+        self.line_palette_var.set(config.get("line_palette", "Okabe–Ito (lines)"))
         self.grid_var.set(config.get("grid", False))
-        self.minor_ticks_var.set(config.get("minor_ticks", True))
+        minor_ticks = config.get("minor_ticks")
+        self.minor_ticks_var.set(preset.get("xtick.minor.visible", True) if minor_ticks is None else minor_ticks)
         for key, variable in (
             ("xlabel_position", self.xlabel_position_var),
             ("ylabel_position", self.ylabel_position_var),
@@ -5086,7 +5351,10 @@ class PlotLabApp:
                 selected = None
             annotations = payload.get("annotations", [])
             inset_regions = payload.get("inset_regions", [])
-            uncertainty_bands = payload.get("uncertainty_bands", [])
+            uncertainty_bands = [
+                {**band, "band_id": band.get("band_id") or uuid4().hex}
+                for band in payload.get("uncertainty_bands", [])
+            ]
             series_ids = {record.series_id for record in records}
             for band in uncertainty_bands:
                 if band.get("lower_id") not in series_ids or band.get("upper_id") not in series_ids:
@@ -5110,7 +5378,9 @@ class PlotLabApp:
             self._panel_configs = panel_settings
             self._editing_panel = None
             self.panel_target.set("Figure defaults")
-            self._restore_plot_controls(config, dpi)
+            config_with_palette = dict(config)
+            config_with_palette["line_palette"] = payload.get("line_palette", "Okabe–Ito (lines)")
+            self._restore_plot_controls(config_with_palette, dpi)
             self._loaded_plot_controls = asdict(self._get_plot_config())
             self._refresh_tree()
             if selected is not None:
@@ -5135,9 +5405,15 @@ class PlotLabApp:
         finally:
             self._loading_series = False
 
-    def export_current_figure(
-        self
-    ):
+    def _pdf_export_options(self, suffix, parent):
+        if suffix != ".pdf":
+            return {}
+        dialog = PdfExportDialog(parent)
+        self.root.wait_window(dialog)
+        return dialog.result
+
+    def export_current_figure(self, parent=None):
+        parent = parent or self.root
         if not self.records:
             messagebox.showwarning(
                 "Nothing to export",
@@ -5166,6 +5442,7 @@ class PlotLabApp:
 
         filename = (
             filedialog.asksaveasfilename(
+                parent=parent,
                 title="Export figure",
                 defaultextension=".pdf",
                 filetypes=[
@@ -5186,6 +5463,9 @@ class PlotLabApp:
         )
         if not filename:
             return
+        options = self._pdf_export_options(Path(filename).suffix.lower(), parent)
+        if options is None:
+            return
 
         try:
             dpi = int(self.export_dpi_var.get())
@@ -5193,7 +5473,8 @@ class PlotLabApp:
                 raise ValueError("PNG resolution must be between 72 and 1,200 dpi.")
             preview_size = self.figure.get_size_inches().copy()
             preview_dpi = self.figure.dpi
-            export_size = self._get_figure_config().figsize
+            config = self._get_figure_config()
+            export_size = config.figsize
             try:
                 # The interactive preview follows the resizable canvas;
                 # requested physical dimensions apply only to the file.
@@ -5203,7 +5484,7 @@ class PlotLabApp:
                 self._redraw()
                 if self._last_plot_error is not None:
                     raise ValueError(str(self._last_plot_error))
-                export_figure(self.figure, filename, dpi=dpi)
+                export_figure(self.figure, filename, dpi=dpi, crop=self._crop_export(config), **options)
             finally:
                 self._exporting = False
                 self.figure.set_dpi(preview_dpi)
@@ -5221,6 +5502,136 @@ class PlotLabApp:
                 "Export error",
                 str(exc),
             )
+
+    @staticmethod
+    def _crop_export(config):
+        """Keep the recommended physical dimensions when the preset size is in use."""
+        preset_format = PRESET_FORMATS.get(config.style)
+        return preset_format is None or config.figsize != preset_format[0]
+
+    def preview_export(self):
+        """Show the plot rendered at its requested physical export dimensions."""
+        if not self.records:
+            messagebox.showwarning("Nothing to preview", "Load at least one dataset first.", parent=self.root)
+            return
+        try:
+            if self.selected_index is not None:
+                self._apply_selected_series_controls()
+            config = self._get_figure_config()
+            dpi = int(self.export_dpi_var.get())
+            if not 72 <= dpi <= 1200:
+                raise ValueError("PNG resolution must be between 72 and 1,200 dpi.")
+            self._redraw()
+            if self._last_plot_error is not None:
+                raise ValueError(str(self._last_plot_error))
+
+            # Use an independent Matplotlib figure so previewing cannot disturb
+            # the interactive canvas or its draggable legend state.
+            figure = plt.Figure(figsize=config.figsize, dpi=100, facecolor=PALETTE["surface"])
+            canvas = FigureCanvasAgg(figure)
+            rows, columns = self._subplot_layout()
+            with plt.rc_context(self._get_render_style(config.style)):
+                grid = figure.subplots(rows, columns, sharex=self.share_x_var.get(),
+                                       sharey=self.share_y_var.get(), squeeze=False)
+            axes = list(grid.flat)
+            records_by_panel = [
+                [record for record in self.records if record.subplot_index == panel]
+                for panel in range(len(axes))
+            ]
+            configs = [self._panel_config(i, config) for i in range(len(axes))]
+            for panel, (ax, panel_records, panel_config) in enumerate(zip(axes, records_by_panel, configs)):
+                if not panel_records:
+                    ax.set_visible(False)
+                    continue
+                series = [record.series for record in panel_records]
+                with plt.rc_context(self._get_render_style(panel_config.style)):
+                    self._draw_panel_plot(ax, panel_records, panel_config)
+                    self._draw_export_annotations(ax, panel)
+                    self._draw_export_insets(ax, panel, panel_config, series, panel_records)
+            if any(item.legend == "outside" for item in configs):
+                figure.tight_layout(rect=(0, 0, 0.82, 1))
+            else:
+                figure.tight_layout(pad=2.0)
+            canvas.draw()
+
+            dialog = tk.Toplevel(self.root)
+            dialog.title("Export preview — PlotLab")
+            dialog.transient(self.root)
+            dialog.geometry("980x760")
+            dialog.minsize(560, 420)
+            dialog.rowconfigure(1, weight=1)
+            dialog.columnconfigure(0, weight=1)
+            ttk.Label(
+                dialog,
+                text=f"PDF / SVG preview  •  {config.figsize[0]:g} × {config.figsize[1]:g} in",
+                style="PlotTitle.TLabel", padding=(14, 10),
+            ).grid(row=0, column=0, sticky="w")
+            preview_frame = ttk.Frame(dialog, padding=12, style="Surface.TFrame")
+            preview_frame.grid(row=1, column=0, sticky="nsew")
+            preview_frame.rowconfigure(0, weight=1)
+            preview_frame.columnconfigure(0, weight=1)
+            preview_canvas = FigureCanvasTkAgg(figure, master=preview_frame)
+            preview_widget = preview_canvas.get_tk_widget()
+            preview_widget.grid(row=0, column=0, sticky="nsew")
+            preview_widget.configure(highlightthickness=0)
+            preview_canvas.draw()
+            toolbar = NavigationToolbar2Tk(preview_canvas, preview_frame, pack_toolbar=False)
+            toolbar.update()
+            toolbar.grid(row=1, column=0, sticky="ew")
+            footer = ttk.Frame(dialog, padding=(12, 4, 12, 12), style="Surface.TFrame")
+            footer.grid(row=2, column=0, sticky="ew")
+            ttk.Label(
+                footer,
+                text="La escala en pantalla cambia; las dimensiones físicas del archivo se mantienen.",
+                style="Muted.TLabel",
+            ).pack(side="left", fill="x", expand=True)
+            ttk.Button(footer, text="Export PDF / SVG…", style="Primary.TButton",
+                       command=lambda: self.export_current_figure(parent=dialog)).pack(side="right", padx=(8, 0))
+            ttk.Button(footer, text="Close", command=dialog.destroy).pack(side="right")
+            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        except Exception as exc:
+            messagebox.showerror("Could not create export preview", str(exc), parent=self.root)
+
+    def _draw_export_annotations(self, ax, panel):
+        """Draw annotations on the export preview without interactive callbacks."""
+        for item in self.annotations:
+            if item.get("panel", 0) != panel:
+                continue
+            kind = item["type"]
+            if kind == "text":
+                ax.text(item["xy"][0], item["xy"][1], item["text"])
+            elif kind == "arrow":
+                ax.annotate(item["text"], xy=item["xy"], xytext=item["xytext"],
+                            arrowprops={"arrowstyle": "->", "color": PALETTE["accent"]})
+            elif kind == "vline":
+                ax.axvline(item["x"], color=PALETTE["coral"], linestyle="--", linewidth=1.5)
+            elif kind == "hline":
+                ax.axhline(item["y"], color=PALETTE["coral"], linestyle="--", linewidth=1.5)
+            elif kind == "region":
+                ax.add_patch(Rectangle(
+                    (item["x0"], item["y0"]), item["x1"] - item["x0"], item["y1"] - item["y0"],
+                    facecolor=PALETTE["teal"], edgecolor=PALETTE["teal"], alpha=0.14,
+                ))
+                if item.get("text"):
+                    ax.text((item["x0"] + item["x1"]) / 2, item["y1"], item["text"], ha="center", va="bottom")
+            elif kind == "brace":
+                y, height = item["y"], 0.035 * abs(ax.get_ylim()[1] - ax.get_ylim()[0])
+                ax.plot([item["x0"], item["x0"], item["x1"], item["x1"]],
+                        [y-height, y, y, y-height], color=PALETTE["accent"], clip_on=False)
+                ax.text((item["x0"] + item["x1"]) / 2, y, item["text"], ha="center", va="bottom")
+
+    def _draw_export_insets(self, ax, panel, config, series, records):
+        for region in self.inset_regions:
+            if region.get("panel", 0) != panel:
+                continue
+            inset = inset_axes(ax, width="36%", height="36%", loc="upper right", borderpad=1.0)
+            self._draw_uncertainty_bands(inset, records)
+            draw_plot(
+                inset, series,
+                replace(config, legend="none", xlim=tuple(region["xlim"]), ylim=tuple(region["ylim"])),
+                clear=False,
+            )
+            mark_inset(ax, inset, loc1=2, loc2=4, fc="none", ec=PALETTE["muted"], lw=0.9)
 
     def export_batch(self):
         filenames = filedialog.askopenfilenames(
@@ -5241,6 +5652,9 @@ class PlotLabApp:
         extension = extension.strip().lower().lstrip(".")
         if extension not in {"pdf", "svg", "png"}:
             messagebox.showerror("Invalid format", "Choose pdf, svg, or png.", parent=self.root)
+            return
+        options = self._pdf_export_options(f".{extension}", self.root)
+        if options is None:
             return
         try:
             if self.selected_index is not None:
@@ -5267,7 +5681,7 @@ class PlotLabApp:
                         series = PlotSeries(name=name, x=x, y=y, kind="line")
                         figure = plt.Figure(figsize=config.figsize)
                         ax = figure.add_subplot(111)
-                        with plt.rc_context(get_style(config.style)):
+                        with plt.rc_context(self._get_render_style(config.style)):
                             draw_plot(ax, [series], config, clear=False)
                             self._draw_annotations(ax)
                             self._draw_insets(config, [series], ax=ax)
@@ -5279,7 +5693,7 @@ class PlotLabApp:
                             target = Path(output_dir) / f"{safe_name}_{suffix}.{extension}"
                             suffix += 1
                         try:
-                            export_figure(figure, target, dpi=dpi)
+                            export_figure(figure, target, dpi=dpi, crop=self._crop_export(config), **options)
                         finally:
                             plt.close(figure)
                         exported.append(target.name)

@@ -15,6 +15,7 @@ dependencies = [
     "pandas",
     "sympy",
     "matplotlib",
+    "pillow",
 ]
 
 

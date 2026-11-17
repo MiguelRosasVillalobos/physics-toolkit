@@ -67,10 +67,10 @@ class PlotSeries:
         For F(B)/F(0), use normalization_x=0.
 
     linewidth
-        Line width for line-based series.
+        Line width in points. None uses the figure preset.
 
     linestyle
-        Matplotlib line style.
+        Matplotlib line style, or "auto" to distinguish curves by stroke pattern.
 
     marker
         Marker used for scatter or line+scatter.
@@ -91,8 +91,8 @@ class PlotSeries:
     normalization: NormalizationMode = "none"
     normalization_value: float | None = None
     normalization_x: float = 0.0
-    linewidth: float = 2.0
-    linestyle: str = "-"
+    linewidth: float | None = None
+    linestyle: str = "auto"
     marker: str | None = None
     marker_size: float = 42.0
     alpha: float = 1.0
@@ -194,9 +194,8 @@ class PlotSeries:
         self.normalization_x = float(
             self.normalization_x
         )
-        self.linewidth = float(
-            self.linewidth
-        )
+        if self.linewidth is not None:
+            self.linewidth = float(self.linewidth)
         self.marker_size = float(
             self.marker_size
         )

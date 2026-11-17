@@ -5,7 +5,10 @@ from .engine import PlotConfig
 
 def panel_config(index, defaults, overrides):
     values = overrides.get(index)
-    return defaults if values is None else replace(PlotConfig(**values), figsize=defaults.figsize)
+    if values is None:
+        return defaults
+    config = PlotConfig(**values)
+    return replace(config, figsize=defaults.figsize, colors={**defaults.colors, **config.colors})
 
 
 def validate_shared_axes(configs, share_x=False, share_y=False):

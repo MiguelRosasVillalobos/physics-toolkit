@@ -1,5 +1,6 @@
 """Shared visual tokens and ttk styles for the scientific desktop tools."""
 from tkinter import font as tkfont, ttk
+from phystools.gui.button_theme import configure_buttons
 
 # Keep interface colors independent of Matplotlib's publication style presets.
 PALETTE = {
@@ -84,35 +85,7 @@ def configure_theme(root):
     style.configure("Card.TLabelframe.Label", background=PALETTE["surface"],
                     foreground=PALETTE["text"], font=(FONT, 10, "bold"), padding=(4, 2))
 
-    # A filled button always means the primary action. Secondary actions are neutral.
-    style.configure("TButton", background=PALETTE["surface"], foreground=PALETTE["text"],
-                    bordercolor=PALETTE["border"], lightcolor=PALETTE["surface"],
-                    darkcolor=PALETTE["surface"], borderwidth=1, relief="flat",
-                    focusthickness=2, focuscolor=PALETTE["accent"],
-                    padding=(10, 7), font=(FONT, 10))
-    style.map("TButton",
-              background=[("disabled", PALETTE["disabled"]), ("pressed", PALETTE["accent_soft"]),
-                          ("active", PALETTE["surface_hover"])],
-              foreground=[("disabled", PALETTE["disabled_text"])],
-              bordercolor=[("focus", PALETTE["accent"]), ("active", PALETTE["accent"])])
-    for name in ("Primary.TButton", "Accent.TButton"):
-        style.configure(name, background=PALETTE["accent"], foreground="#ffffff",
-                        bordercolor=PALETTE["accent"], focuscolor="#ffffff", font=(FONT, 10, "bold"))
-        style.map(name,
-                  background=[("disabled", PALETTE["disabled"]), ("pressed", PALETTE["accent_pressed"]),
-                              ("active", PALETTE["accent_hover"])],
-                  foreground=[("disabled", PALETTE["disabled_text"]), ("!disabled", "#ffffff")],
-                  bordercolor=[("disabled", PALETTE["border"]), ("!disabled", PALETTE["accent"])])
-    style.configure("Secondary.TButton", background=PALETTE["surface_alt"])
-    style.configure("Quiet.TButton", background=PALETTE["sidebar"])
-    style.configure("Danger.TButton", foreground=PALETTE["danger"])
-    style.map("Danger.TButton", foreground=[("disabled", PALETTE["disabled_text"]),
-                                           ("!disabled", PALETTE["danger"])])
-    style.configure("Header.TButton", background=PALETTE["header_edge"], foreground="#ffffff",
-                    bordercolor="#52717b", focuscolor="#ffffff")
-    style.map("Header.TButton", background=[("pressed", PALETTE["accent_pressed"]),
-                                            ("active", PALETTE["accent"])],
-              foreground=[("!disabled", "#ffffff")])
+    configure_buttons(root, style, FONT)
 
     for name in ("TEntry", "TCombobox", "TSpinbox"):
         style.configure(name, fieldbackground=PALETTE["surface"], foreground=PALETTE["text"],
