@@ -4,6 +4,22 @@ from tkinter import ttk
 from phystools.gui.theme import PALETTE
 
 
+def fit_dialog_to_parent(dialog, parent, width=640, height=600):
+    """Size a dialog within the visible parent, leaving room for decorations."""
+    parent.update_idletasks()
+    screen_width, screen_height = parent.winfo_screenwidth(), parent.winfo_screenheight()
+    parent_width, parent_height = parent.winfo_width(), parent.winfo_height()
+    if parent_width < 200 or parent_height < 200:
+        parent_width, parent_height = screen_width, screen_height
+    width = max(240, min(width, int(parent_width * .85), screen_width - 64))
+    height = max(240, min(height, int(parent_height * .85), screen_height - 96))
+    x = max(16, min(screen_width - width - 16, parent.winfo_rootx() + (parent_width - width) // 2))
+    y = max(32, min(screen_height - height - 64, parent.winfo_rooty() + (parent_height - height) // 2))
+    dialog.minsize(min(420, width), min(340, height))
+    dialog.geometry(f"{width}x{height}+{x}+{y}")
+    dialog.deiconify()
+
+
 def build_header(root, title, subtitle, actions=()):
     header = ttk.Frame(root, style="Header.TFrame", padding=(20, 12))
     header.grid(row=0, column=0, sticky="ew")

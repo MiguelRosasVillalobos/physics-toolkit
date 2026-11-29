@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field, replace
 import ast
 import json
 import math
+import textwrap
 from pathlib import Path
 from uuid import uuid4
 import tkinter as tk
@@ -59,8 +60,11 @@ from phystools.gui.theme import (
     configure_theme,
 )
 from phystools.gui.plot_style_dialogs import LegendOrderDialog, PlotColorsDialog
+from phystools.gui.plot_annotations import (
+    TextAnnotationDialog, draw_annotation_text, set_text_position,
+)
 
-from phystools.gui.widgets import (build_header, build_workspace, add_control_tab, style_toolbar)
+from phystools.gui.widgets import (build_header, build_workspace, add_control_tab, style_toolbar, fit_dialog_to_parent)
 
 # ============================================================
 # Internal record
@@ -225,6 +229,8 @@ class ColumnSelectionDialog(tk.Toplevel):
 
     def __init__(self, parent, data, *, allow_header=True, filename=None):
         super().__init__(parent)
+        self.withdraw()
+        self.configure(background=PALETTE["surface"])
         self.title(f"Choose columns — {Path(filename).name}" if filename else "Choose data columns")
         self.transient(parent)
         self.result = None
@@ -252,25 +258,24 @@ class ColumnSelectionDialog(tk.Toplevel):
             "<Configure>",
             lambda _event: self.column_canvas.configure(scrollregion=self.column_canvas.bbox("all")),
         )
-        self.column_canvas.bind(
-            "<Configure>",
-            lambda event: self.column_canvas.itemconfigure(self.column_window, width=event.width),
-        )
-        self.column_frame.columnconfigure(1, weight=1)
+        self.column_canvas.bind("<Configure>", self._resize_columns)
+        self.column_frame.columnconfigure(2, weight=1)
 
         ttk.Label(
             self,
             text="Select X and Y columns. Double-click a preview heading to rename it.",
             padding=(12, 12, 12, 4),
+            wraplength=500,
         ).grid(row=0, column=0, sticky="w")
-        preview_box = ttk.Frame(self, padding=(12, 0, 12, 8))
+        preview_box = ttk.Frame(self, padding=(12, 0, 12, 8), width=1, height=170)
         preview_box.grid(row=2, column=0, sticky="ew")
+        preview_box.pack_propagate(False)
         ttk.Label(preview_box, text="DATA PREVIEW", style="Section.TLabel").pack(anchor="w", pady=(0, 4))
         self.preview_tree = ttk.Treeview(preview_box, show="headings", height=5)
         preview_xscroll = ttk.Scrollbar(preview_box, orient="horizontal", command=self.preview_tree.xview)
         self.preview_tree.configure(xscrollcommand=preview_xscroll.set)
-        self.preview_tree.pack(fill="x", expand=True)
-        preview_xscroll.pack(fill="x")
+        preview_xscroll.pack(side="bottom", fill="x")
+        self.preview_tree.pack(fill="both", expand=True)
         self.preview_tree.bind("<Double-1>", self._rename_preview_column)
         if allow_header:
             ttk.Checkbutton(
@@ -286,17 +291,16 @@ class ColumnSelectionDialog(tk.Toplevel):
         ttk.Button(buttons, text="Cancelar", command=self.destroy).grid(row=0, column=1, padx=(0, 8))
         ttk.Button(buttons, text="Importar seleccionadas", command=self._accept, style="Primary.TButton").grid(row=0, column=2)
         self._render_columns()
-        self.grab_set()
-        screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
-        width, height = min(680, screen_width - 40), min(690, screen_height - 80)
-        self.minsize(min(500, width), min(420, height))
+        self.bind("<Escape>", lambda _event: self.destroy())
         self.resizable(True, True)
-        self.update_idletasks()
-        parent_x, parent_y = self.master.winfo_rootx(), self.master.winfo_rooty()
-        parent_width, parent_height = self.master.winfo_width(), self.master.winfo_height()
-        x = max(10, min(screen_width - width - 10, parent_x + (parent_width - width) // 2))
-        y = max(10, min(screen_height - height - 50, parent_y + (parent_height - height) // 2))
-        self.geometry(f"{width}x{height}+{x}+{y}")
+        fit_dialog_to_parent(self, parent)
+        self.grab_set()
+
+    def _resize_columns(self, event):
+        self.column_canvas.itemconfigure(self.column_window, width=event.width)
+        for widget in self.column_frame.winfo_children():
+            if isinstance(widget, ttk.Label) and int(widget.grid_info()["column"]) == 2:
+                widget.configure(wraplength=max(120, event.width - 110))
 
     def _data_and_labels(self):
         if self.has_header.get():
@@ -323,13 +327,17 @@ class ColumnSelectionDialog(tk.Toplevel):
         data, labels = self._data_and_labels()
         self.y_indices = [tk.BooleanVar(self, i == 1) for i in range(len(labels))]
         ttk.Label(self.column_frame, text="X", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(self.column_frame, text="Y series", style="Muted.TLabel").grid(row=0, column=1, sticky="w")
+        ttk.Label(self.column_frame, text="Y", style="Muted.TLabel").grid(row=0, column=1, sticky="w", padx=12)
+        ttk.Label(self.column_frame, text="Column", style="Muted.TLabel").grid(row=0, column=2, sticky="w")
         for index, label in enumerate(labels):
-            ttk.Radiobutton(self.column_frame, text=label, variable=self.x_index, value=index).grid(
+            ttk.Radiobutton(self.column_frame, variable=self.x_index, value=index).grid(
                 row=index + 1, column=0, sticky="w", pady=2,
             )
-            ttk.Checkbutton(self.column_frame, text=label, variable=self.y_indices[index]).grid(
-                row=index + 1, column=1, sticky="w", pady=2,
+            ttk.Checkbutton(self.column_frame, variable=self.y_indices[index]).grid(
+                row=index + 1, column=1, sticky="w", padx=12, pady=2,
+            )
+            ttk.Label(self.column_frame, text=label, wraplength=360, justify="left").grid(
+                row=index + 1, column=2, sticky="w", pady=2,
             )
         self.column_data = data
         self.column_labels = labels
@@ -3177,6 +3185,14 @@ class PlotLabApp:
         ttk.Label(box, text="Click to place labels and reference lines; drag to mark regions.", style="Muted.TLabel", wraplength=330).grid(
             row=3, column=0, sticky="w", pady=(6, 0),
         )
+        self.annotation_text_combo = ttk.Combobox(box, state="readonly")
+        self.annotation_text_combo.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        self.edit_annotation_button = ttk.Button(
+            box, text="Edit selected text…", command=self.edit_selected_annotation, state="disabled",
+        )
+        self.edit_annotation_button.grid(row=5, column=0, sticky="ew", pady=(5, 0))
+        ttk.Label(box, text="Double-click text on the graph to edit its appearance and position.",
+                  style="Muted.TLabel", wraplength=330).grid(row=6, column=0, sticky="w", pady=(6, 0))
 
     def _build_zoom_controls(self, parent):
         box = ttk.LabelFrame(parent, text="Zoom inset", padding=10, style="Card.TLabelframe")
@@ -3902,10 +3918,7 @@ class PlotLabApp:
             self._set_panel_target(self.axes.index(ax))
         for artist, item in self._annotation_artist_map.items():
             if artist.contains(event)[0]:
-                value = simpledialog.askstring("Edit annotation", "Text:", initialvalue=item["text"], parent=self.root)
-                if value is not None:
-                    item["text"] = value
-                    self.schedule_redraw()
+                self._edit_annotation(item, artist)
                 return
         if ax.title.contains(event)[0]:
             variable = self.title_var
@@ -3996,6 +4009,8 @@ class PlotLabApp:
         self.schedule_redraw()
 
     def _inspect_plot_event(self, event):
+        if self._dragging_annotation is not None:
+            return
         if event.inaxes is None:
             for artists in self._hover_artists.values():
                 for artist in artists:
@@ -4055,8 +4070,49 @@ class PlotLabApp:
         label.xy = (target_x, nearest_y)
         label.set_text(f"x = {target_x:.6g}\n{text}")
         label.set_visible(True)
+        self._position_hover_label(label)
         self.plot_info.configure(text=f"Nearest point · x={target_x:.6g} · {len(rows)} series")
         self.canvas.draw_idle()
+
+    def _position_hover_label(self, label):
+        renderer = self.canvas.get_renderer()
+        bounds = self.figure.bbox
+        margin = 6
+        # Hover text belongs to the screen, so keep it readable as preview DPI changes.
+        font_size = 12 * 72 / self.figure.dpi
+        label.set_fontsize(font_size)
+        label.set_ha("left")
+        label.set_va("bottom")
+        label.set_position((12, 12))
+
+        def measure():
+            label.update_positions(renderer)
+            label.update_bbox_position_size(renderer)
+            return label.get_bbox_patch().get_window_extent(renderer)
+
+        box = measure()
+        available_width = bounds.width - 2 * margin
+        if box.width > available_width:
+            longest = max(len(line) for line in label.get_text().splitlines())
+            width = max(12, int(longest * available_width / box.width) - 2)
+            label.set_text("\n".join(textwrap.fill(line, width) for line in label.get_text().splitlines()))
+            box = measure()
+        if box.height > bounds.height - 2 * margin:
+            label.set_fontsize(font_size * (bounds.height - 2 * margin) / box.height)
+            box = measure()
+        xoffset, yoffset = 12, 12
+        if box.x1 > bounds.x1 - margin:
+            label.set_ha("right")
+            xoffset = -12
+        if box.y1 > bounds.y1 - margin:
+            label.set_va("top")
+            yoffset = -12
+        label.set_position((xoffset, yoffset))
+        box = measure()
+        dx = max(bounds.x0 + margin - box.x0, min(0, bounds.x1 - margin - box.x1))
+        dy = max(bounds.y0 + margin - box.y0, min(0, bounds.y1 - margin - box.y1))
+        pixels_to_points = 72 / self.figure.dpi
+        label.set_position((xoffset + dx * pixels_to_points, yoffset + dy * pixels_to_points))
 
     def _on_subplot_selected(self, event=None):
         if self.selected_index is None:
@@ -4779,27 +4835,54 @@ class PlotLabApp:
         self._deactivate_selector()
         self.schedule_redraw()
 
+    def _refresh_text_annotations(self):
+        choices = tuple(
+            f"{index + 1}. {' '.join(item['text'].split())[:65]}"
+            for index, item in enumerate(self.annotations)
+            if item.get("text") and item["type"] in {"text", "arrow", "region", "brace"}
+        )
+        current = self.annotation_text_combo.get()
+        self.annotation_text_combo.configure(values=choices)
+        if current not in choices:
+            self.annotation_text_combo.set(choices[0] if choices else "")
+        self.edit_annotation_button.configure(state="normal" if choices else "disabled")
+
+    def edit_selected_annotation(self):
+        selection = self.annotation_text_combo.get()
+        if not selection:
+            return
+        item = self.annotations[int(selection.split(".", 1)[0]) - 1]
+        artist = next((artist for artist, entry in self._annotation_artist_map.items() if entry is item), None)
+        if artist is None:
+            messagebox.showinfo("Plot text", "Assign a visible curve to this annotation's panel first.", parent=self.root)
+            return
+        self._edit_annotation(item, artist)
+
+    def _edit_annotation(self, item, artist):
+        self._dragging_annotation = None
+        dialog = TextAnnotationDialog(self.root, item, artist)
+        self.root.wait_window(dialog)
+        if dialog.result is not None:
+            item.clear()
+            item.update(dialog.result)
+            self.schedule_redraw()
+
     def clear_insets(self):
         self.inset_regions.clear()
         self._annotation_mode = None
         self._deactivate_selector()
         self.schedule_redraw()
 
-    def _draw_annotations(self, ax=None):
+    def _draw_annotations(self, ax=None, *, panel=None):
         ax = ax or self.ax
         interactive = ax in self.axes
-        panel = self.axes.index(ax) if interactive else 0
+        if panel is None:
+            panel = self.axes.index(ax) if interactive else 0
         for item in self.annotations:
             if item.get("panel", 0) != panel:
                 continue
             kind = item["type"]
-            if kind == "text":
-                artist = ax.text(item["xy"][0], item["xy"][1], item["text"], picker=6)
-                if interactive:
-                    self._annotation_artist_map[artist] = item
-            elif kind == "arrow":
-                ax.annotate(item["text"], xy=item["xy"], xytext=item["xytext"], arrowprops={"arrowstyle": "->", "color": PALETTE["accent"]})
-            elif kind == "vline":
+            if kind == "vline":
                 ax.axvline(item["x"], color=PALETTE["coral"], linestyle="--", linewidth=1.5)
             elif kind == "hline":
                 ax.axhline(item["y"], color=PALETTE["coral"], linestyle="--", linewidth=1.5)
@@ -4808,12 +4891,13 @@ class PlotLabApp:
                     (item["x0"], item["y0"]), item["x1"] - item["x0"], item["y1"] - item["y0"],
                     facecolor=PALETTE["teal"], edgecolor=PALETTE["teal"], alpha=0.14,
                 ))
-                if item.get("text"):
-                    ax.text((item["x0"] + item["x1"]) / 2, item["y1"], item["text"], ha="center", va="bottom")
             elif kind == "brace":
                 y, height = item["y"], 0.035 * abs(ax.get_ylim()[1] - ax.get_ylim()[0])
                 ax.plot([item["x0"], item["x0"], item["x1"], item["x1"]], [y-height, y, y, y-height], color=PALETTE["accent"], clip_on=False)
-                ax.text((item["x0"] + item["x1"]) / 2, y, item["text"], ha="center", va="bottom")
+            if item.get("text") and kind in {"text", "arrow", "region", "brace"}:
+                artist = draw_annotation_text(ax, item, interactive=interactive, arrow_color=PALETTE["accent"])
+                if interactive:
+                    self._annotation_artist_map[artist] = item
 
     def _draw_uncertainty_bands(self, ax, records, *, identify=False):
         records_by_id = {record.series_id: record for record in records}
@@ -4868,7 +4952,7 @@ class PlotLabApp:
         )
 
     def _pick_annotation(self, event):
-        if event.artist in self._annotation_artist_map:
+        if event.mouseevent.button == 1 and not event.mouseevent.dblclick and event.artist in self._annotation_artist_map:
             self.ax = event.artist.axes
             self._dragging_annotation = (event.artist, self._annotation_artist_map[event.artist])
 
@@ -4876,8 +4960,9 @@ class PlotLabApp:
         if self._dragging_annotation is None or event.inaxes is not self.ax or event.xdata is None or event.ydata is None:
             return
         artist, item = self._dragging_annotation
-        item["xy"] = [float(event.xdata), float(event.ydata)]
-        artist.set_position(item["xy"])
+        position = [float(event.xdata), float(event.ydata)]
+        set_text_position(item, position)
+        artist.set_position(position)
         self.canvas.draw_idle()
 
     def _end_annotation_drag(self, event):
@@ -4998,8 +5083,9 @@ class PlotLabApp:
                     hover_label = ax.annotate(
                         "", xy=(0, 0), xytext=(12, 12), textcoords="offset points",
                         bbox={"boxstyle": "round,pad=0.4", "fc": "#10263d", "ec": "#00a89d", "alpha": 0.96},
-                        color="white", fontsize=8, zorder=20, visible=False,
+                        color="white", fontsize=8, zorder=20, visible=False, annotation_clip=False,
                     )
+                    hover_label.set_in_layout(False)
                     (hover_marker,) = ax.plot(
                         [], [], linestyle="none", marker="o", markersize=10,
                         markerfacecolor="#ffd166", markeredgecolor="#10263d",
@@ -5024,6 +5110,7 @@ class PlotLabApp:
                         pad=2.0
                     )
 
+            self._refresh_text_annotations()
             self.canvas.draw_idle()
 
             # ------------------------------------------------
@@ -5594,31 +5681,7 @@ class PlotLabApp:
 
     def _draw_export_annotations(self, ax, panel):
         """Draw annotations on the export preview without interactive callbacks."""
-        for item in self.annotations:
-            if item.get("panel", 0) != panel:
-                continue
-            kind = item["type"]
-            if kind == "text":
-                ax.text(item["xy"][0], item["xy"][1], item["text"])
-            elif kind == "arrow":
-                ax.annotate(item["text"], xy=item["xy"], xytext=item["xytext"],
-                            arrowprops={"arrowstyle": "->", "color": PALETTE["accent"]})
-            elif kind == "vline":
-                ax.axvline(item["x"], color=PALETTE["coral"], linestyle="--", linewidth=1.5)
-            elif kind == "hline":
-                ax.axhline(item["y"], color=PALETTE["coral"], linestyle="--", linewidth=1.5)
-            elif kind == "region":
-                ax.add_patch(Rectangle(
-                    (item["x0"], item["y0"]), item["x1"] - item["x0"], item["y1"] - item["y0"],
-                    facecolor=PALETTE["teal"], edgecolor=PALETTE["teal"], alpha=0.14,
-                ))
-                if item.get("text"):
-                    ax.text((item["x0"] + item["x1"]) / 2, item["y1"], item["text"], ha="center", va="bottom")
-            elif kind == "brace":
-                y, height = item["y"], 0.035 * abs(ax.get_ylim()[1] - ax.get_ylim()[0])
-                ax.plot([item["x0"], item["x0"], item["x1"], item["x1"]],
-                        [y-height, y, y, y-height], color=PALETTE["accent"], clip_on=False)
-                ax.text((item["x0"] + item["x1"]) / 2, y, item["text"], ha="center", va="bottom")
+        self._draw_annotations(ax, panel=panel)
 
     def _draw_export_insets(self, ax, panel, config, series, records):
         for region in self.inset_regions:

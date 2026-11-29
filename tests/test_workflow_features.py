@@ -21,7 +21,8 @@ from PIL import Image
 from phystools.fit import fit_model, ParameterConfig, parse_model
 from phystools.fit.session import decode_result, encode_result, read_session, write_session
 from phystools.gui.fit_app import CurveFitApp
-from phystools.gui.plot_app import PdfExportDialog, PlotLabApp
+from phystools.gui.plot_app import ColumnSelectionDialog, PdfExportDialog, PlotLabApp
+from phystools.gui.plot_annotations import TextAnnotationDialog
 from phystools.gui.digit_app import DigitLab
 from phystools.gui.pdf_import import pdf_page_count, render_pdf_page
 from phystools.plotting import PlotConfig, PlotSeries, draw_plot
@@ -415,6 +416,133 @@ class GraphicalFeatureTests(unittest.TestCase):
         self.assertEqual(app.axes[0].xaxis.label.get_fontsize(),30)
         self.assertTrue(all(text.get_fontsize()==25 for text in app.axes[0].get_xticklabels()))
         self.assertIsNone(app._last_plot_error)
+
+    def test_point_tooltips_fit_canvas_at_all_corners(self):
+        app = PlotLabApp(self.root)
+        self.root.geometry("1024x680+40+40")
+        data = pd.DataFrame({"x": [0., 1.], "up": [0., 1.], "down": [1., 0.]})
+        for column in (1, 2):
+            app._append_column_series("corners.csv", data, 0, column, f"Very long series name {'sample ' * 20}{column}")
+        app.legend_var.set("none")
+        app._refresh_tree()
+        app._select_tree_index(0)
+        app.schedule_redraw()
+        self.pump(.8)
+        self.assertIsNone(app._last_plot_error)
+        for point in ((0., 0.), (1., 1.), (1., 0.), (0., 1.)):
+            pixel = app.ax.transData.transform(point)
+            event = MouseEvent("motion_notify_event", app.canvas, *pixel)
+            app._inspect_plot_event(event)
+            app.canvas.draw()
+            label = app._hover_artists[app.ax][1]
+            self.assertTrue(label.get_visible())
+            box = label.get_bbox_patch().get_window_extent(app.canvas.get_renderer())
+            self.assertGreaterEqual(box.x0, 5)
+            self.assertGreaterEqual(box.y0, 5)
+            self.assertLessEqual(box.x1, app.figure.bbox.width - 5)
+            self.assertLessEqual(box.y1, app.figure.bbox.height - 5)
+
+    def test_csv_dialog_stays_within_parent_with_many_columns(self):
+        self.root.geometry("1024x680+40+40")
+        self.pump()
+        data = pd.DataFrame(np.arange(150).reshape(3, 50))
+        data.columns = [f"Column {column} " + "Long scientific variable name " * 8 for column in range(50)]
+        dialog = ColumnSelectionDialog(self.root, data, allow_header=False)
+        self.pump()
+        self.assertLessEqual(dialog.winfo_width(), self.root.winfo_width() * .9)
+        self.assertLessEqual(dialog.winfo_height(), self.root.winfo_height() * .9)
+        self.assertGreaterEqual(dialog.winfo_rootx(), self.root.winfo_rootx())
+        self.assertGreaterEqual(dialog.winfo_rooty(), self.root.winfo_rooty())
+        self.assertLessEqual(dialog.winfo_rootx() + dialog.winfo_width(), self.root.winfo_rootx() + self.root.winfo_width())
+        self.assertLessEqual(dialog.winfo_rooty() + dialog.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
+        self.assertLess(dialog.preview_tree.xview()[1], 1)
+        self.assertLess(dialog.column_canvas.yview()[1], 1)
+        footer = dialog.grid_slaves(row=4, column=0)[0]
+        self.assertLessEqual(footer.winfo_rooty() + footer.winfo_height(), dialog.winfo_rooty() + dialog.winfo_height())
+        for variable in dialog.y_indices:
+            variable.set(False)
+        dialog.y_indices[-1].set(True)
+        dialog._accept()
+        self.assertEqual(dialog.result[1:3], (0, [49]))
+        pd.testing.assert_frame_equal(dialog.result[0], data)
+
+    def test_text_annotation_edit_styles_persist_and_export(self):
+        app = self.plot_app()
+        original = {"type": "text", "xy": [2., 4.], "text": "Legacy note", "panel": 1}
+        app.annotations = [original]
+        app.schedule_redraw()
+        self.pump()
+
+        def edit(parent, item, artist):
+            dialog = TextAnnotationDialog(parent, item, artist)
+            dialog.fields["fontsize"].set("nan")
+            with patch("tkinter.messagebox.showerror") as error:
+                dialog._accept()
+            error.assert_called_once()
+            self.assertIsNone(dialog.result)
+            self.assertNotIn("text_style", item)
+            dialog.text.delete("1.0", "end")
+            dialog.text.insert("1.0", "Revised note")
+            for key, value in {
+                "x": "5", "y": "30", "fontsize": "17", "color": "#123456",
+                "facecolor": "#f5f8fc", "edgecolor": "#3b556b", "alpha": ".85",
+                "linewidth": "1.2", "padding": ".4", "rotation": "12",
+            }.items():
+                dialog.fields[key].set(value)
+            dialog.background.set(True)
+            dialog.border.set(True)
+            dialog.rounded.set(True)
+            dialog.bold.set(True)
+            dialog.after_idle(dialog._accept)
+            return dialog
+
+        with patch("phystools.gui.plot_app.TextAnnotationDialog", side_effect=edit):
+            app.canvas.draw()
+            annotation = next(iter(app._annotation_artist_map))
+            bounds = annotation.get_window_extent(app.canvas.get_renderer())
+            click = MouseEvent("button_press_event", app.canvas, (bounds.x0 + bounds.x1) / 2,
+                               (bounds.y0 + bounds.y1) / 2, button=1, dblclick=True)
+            app._on_plot_double_click(click)
+        self.pump()
+        self.assertEqual(original["text"], "Revised note")
+        self.assertEqual(original["xy"], [5., 30.])
+        artist = next(iter(app._annotation_artist_map))
+        self.assertEqual(artist.get_color(), "#123456")
+        self.assertEqual(artist.get_fontsize(), 17)
+        self.assertEqual(artist.get_rotation(), 12)
+        self.assertAlmostEqual(artist.get_bbox_patch().get_facecolor()[3], .85)
+        def cancel(parent, item, artist):
+            dialog = TextAnnotationDialog(parent, item, artist)
+            dialog.fields["color"].set("#ff0000")
+            dialog.after_idle(dialog.destroy)
+            return dialog
+        with patch("phystools.gui.plot_app.TextAnnotationDialog", side_effect=cancel):
+            app.edit_annotation_button.invoke()
+        self.assertEqual(original["text_style"]["color"], "#123456")
+
+        preview = plt.Figure()
+        ax = preview.add_subplot()
+        app._draw_export_annotations(ax, 1)
+        self.assertEqual(ax.texts[0].get_fontsize(), 17)
+        self.assertEqual(ax.texts[0].get_position(), (5., 30.))
+        self.assertEqual(ax.texts[0].get_color(), "#123456")
+        self.assertEqual(ax.texts[0].get_bbox_patch().get_facecolor(), artist.get_bbox_patch().get_facecolor())
+        saved = json.loads(json.dumps(app.annotations))
+        project = self.path / "styled-text.plotlab"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(project)):
+            app.save_project()
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(project)):
+            app.load_project()
+        self.pump()
+        self.assertEqual(app.annotations, saved)
+        target = self.path / "styled-text.svg"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)):
+            app.export_current_figure()
+        svg = target.read_text()
+        self.assertIn("Revised note", svg)
+        self.assertIn("#123456", svg)
+        self.assertIn("#f5f8fc", svg)
+        self.assertEqual(self.dialog_errors, [])
 
     def test_legend_background_inherits_in_custom_panels(self):
         app = self.plot_app()

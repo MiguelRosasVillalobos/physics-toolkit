@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Physics Toolkit
+GenericName=Scientific tools
+GenericName[es]=Herramientas científicas
+Comment=Open PlotLab, FitLab, DigitLab and ReferenceLab
+Comment[es]=Abre PlotLab, FitLab, DigitLab y ReferenceLab
+Exec=physics-toolkit
+Icon=applications-science
+Terminal=false
+Categories=Science;Physics;
+Keywords=PlotLab;FitLab;DigitLab;ReferenceLab;plot;fit;physics;
+StartupWMClass=Physicstoolkit

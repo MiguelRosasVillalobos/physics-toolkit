@@ -20,6 +20,7 @@ dependencies = [
 
 
 [project.scripts]
+physics-toolkit = "phystools.gui.launcher:main"
 fitlab = "phystools.gui.fit_app:main"
 plotlab = "phystools.gui.plot_app:main"
 digitlab = "phystools.gui.digit_app:main"

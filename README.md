@@ -1,5 +1,13 @@
 # Physics Toolkit
 
+Run `.venv/bin/python -m phystools.gui.launcher` to choose PlotLab, FitLab,
+DigitLab or ReferenceLab. Click **Abrir** or press **1–4** to launch a tool.
+Each tool opens in its own process and the launcher closes after selection.
+
+On Linux, run `.venv/bin/python scripts/install-desktop.py` to add **Physics
+Toolkit** to your application menu. The desktop entry uses this Python
+environment. The installed package also provides the `physics-toolkit` command.
+
 ## ReferenceLab
 
 ReferenceLab manages local bibliographies using INSPIRE as its metadata source.
@@ -140,6 +148,7 @@ CSV export supports custom X/Y column names and units, comma/semicolon/tab separ
 - **Style each series.** Set line type, markers, width, transparency, and color. Leave color empty to use the selected style preset's color cycle.
 - **Edit shaded bands.** In **Tools → Uncertainty bands**, select a band and choose **Edit band…**, double-click its row, or press Enter. Change its lower/upper curves, color, opacity or legend label and choose **Save changes**. Cancel leaves the original band untouched. The selection survives redraws, and the updated band is stored in the `.plotlab` project. Both curves must belong to the same panel.
 - **Place labels and legends.** Axis and title sizes can be set individually. Optional positions use axes coordinates in `x, y` form; for example, `0.5, -0.15` places the X label below the axes. The legend has a location, optional anchor coordinates, font size, number of columns, and title. Blank size and position fields use Matplotlib's preset defaults.
+- **Edit annotation text.** Double-click text on the graph or choose it under **Tools → Annotations → Edit selected text…**. Edit its content, font size, color, position in data coordinates, rotation, alignment, bold or italic style, and optional background and border. Text attached to arrows, regions and braces uses the same editor. Styles are saved in `.plotlab` projects and used in the export preview and exported figures.
 - **Customize plot colors.** In **Figure → Plot colors…**, set the color of axes and tick marks, tick labels, each axis label, the title, grid, and legend text, background, or border. Blank fields inherit the figure colors in a panel and use the preset colors in Figure defaults. Both colors and legend order follow the chosen figure or panel settings target and are saved with the project.
 - **Export figures** as PDF, SVG, or PNG. PDF and SVG stay vector-based; PNG resolution can be set in dpi (300 by default).
 - **Choose PDF colors and background.** Select RGB for screens or CMYK for print. Choose a white, transparent or custom background. Custom colors accept HTML hex (such as `#DCEBFA`), RGB channels (0–255), or CMYK percentages (0–100). A framed legend uses its custom background when specified. With a blank legend background field, the fill follows the PDF background color or uses opaque white on a transparent figure. CMYK export requires Ghostscript on your PATH. One choice applies to the whole batch when exporting multiple PDFs.
